@@ -7,6 +7,7 @@ import { avatarSVG, defaultAvatar, randomAvatar, AVATAR_PARTS, PART_LABELS, part
 import * as fx from './fx.js';
 import * as Sync from './sync.js';
 import * as G from './game-fx.js';
+import { takePhoto } from './photo.js';
 
 const $app = document.getElementById('app');
 const $modal = document.getElementById('modal');
@@ -219,7 +220,7 @@ function viewHome() {
   const s = st();
   const pend = S.adminTodo();
   const goalPts = S.familyWeekPoints(), goal = s.settings.weeklyGoal;
-  const pct = Math.min(100, Math.round((goalPts / goal) * 100));
+  const pct = Math.min(100, Math.floor((goalPts / goal) * 100));
   const bonus = S.task(S.bonusTaskId());
   return `<div class="screen noNav">
     <div class="topbar">
@@ -240,7 +241,7 @@ function viewHome() {
     <div class="card goal">
       <div class="row between"><h3>🎯 Meta familiar semanal</h3><span class="small muted">${goalPts}/${goal}</span></div>
       <div class="bar" style="margin:10px 0 8px"><i style="width:${pct}%"></i></div>
-      <div class="small muted">${pct >= 100 ? '¡Meta conseguida! 🎉 ' : 'Premio: '}${esc(s.settings.goalReward)}</div>
+      <div class="small muted">${goalPts >= goal ? '¡Meta conseguida! 🎉 ' : 'Premio: '}${esc(s.settings.goalReward)}</div>
     </div>
     ${bonus ? `<div class="card row"><span style="font-size:34px">${bonus.icon}</span><div class="grow"><div class="small muted">Tarea estrella de hoy</div><b>${esc(bonus.title)}</b></div><span class="chip tag x2">x2 puntos</span></div>` : ''}
     <div class="card">
@@ -367,7 +368,10 @@ function taskCard(t, m, bonusId) {
   else { right = `<span class="doneMark">✓</span>`; cls = 'done'; }
   const tags = [`<span class="chip tag">${S.FREQ_LABEL[t.freq]}</span>`];
   if (isBonus && ts.status === 'todo') tags.unshift('<span class="chip tag x2">⚡ x2</span>');
-  if (t.approval && ts.status === 'todo') tags.push('<span class="chip tag">👀 Con revisión</span>');
+  if (t.photo && ts.status === 'todo') tags.push('<span class="chip tag">📷 Con foto</span>');
+  else if (t.approval && ts.status === 'todo') tags.push('<span class="chip tag">👀 Con revisión</span>');
+  // Si varias personas pueden hacerla y solo cuenta una vez, se avisa de que hay que darse prisa
+  if (t.mode === 'first' && ts.status === 'todo' && st().members.filter((x) => S.isFor(t, x.id)).length > 1) tags.push('<span class="chip tag">🏁 La hace el primero</span>');
   if (ts.status === 'pending') tags.push('<span class="chip tag wait">Esperando aprobación</span>');
   if (ts.status === 'done') tags.push('<span class="chip tag ok">¡Hecha!</span>');
   if (ts.status === 'taken') { const by = S.member(ts.by); tags.push(`<span class="chip tag ok">La hizo ${esc(by ? by.name : '')}</span>`); }
@@ -394,25 +398,28 @@ function memberTasks(m) {
       <div class="bar gold" style="margin-top:10px"><i style="width:${pct}%"></i></div>
     </div>
     ${gameStrip(m)}
+    ${goalsMini(m)}
     ${todo.length ? `<h2>Misiones pendientes <span class="muted small">(${todo.length})</span></h2><div class="list stagger">${todo.map((t) => taskCard(t, m, bonusId)).join('')}</div>`
       : `<div class="allDone" style="margin-top:16px"><span class="big">🏆</span><h3>¡Todo hecho por ahora!</h3><div class="small muted" style="margin-top:4px">Eres un crack. Vuelve mañana para más misiones.</div></div>`}
     ${rest.length ? `<h2>Completadas</h2><div class="list">${rest.map((t) => taskCard(t, m, bonusId)).join('')}</div>` : ''}`;
 }
 
 function memberRewards(m) {
-  const rs = st().rewards.slice().sort((a, b) => a.cost - b.cost);
+  const all = S.rewardsFor(m.id).sort((a, b) => a.cost - b.cost);
+  const big = all.filter((r) => r.big), rs = all.filter((r) => !r.big);
   const mine = st().redemptions.filter((r) => r.memberId === m.id).slice(0, 8);
   return `
+    ${big.map((r) => piggyCard(r, m)).join('')}
     <h2>Tienda de premios</h2>
     ${rs.length ? `<div class="rewards stagger">${rs.map((r) => {
       const can = m.points >= r.cost;
       const pct = Math.min(100, Math.round((m.points / r.cost) * 100));
       return `<div class="reward ${can ? 'can' : ''}">
-        <div class="ic">${r.icon}</div><div class="t">${esc(r.title)}</div><div class="cost">⭐ ${r.cost}</div>
+        <div class="ic">${r.icon}</div><div class="t">${esc(r.title)}</div><div class="cost">⭐ ${r.cost}</div>${r.assignees.length ? '<div><span class="chip tag">🎯 Especial para ti</span></div>' : ''}
         ${can ? `<button class="btn sm pink" data-a="redeem" data-id="${r.id}">Canjear</button>`
           : `<div><div class="bar thin"><i style="width:${pct}%"></i></div><div class="small muted" style="margin-top:5px">Te faltan ${r.cost - m.points}</div></div>`}
       </div>`;
-    }).join('')}</div>` : `<div class="empty"><span class="big">🎁</span>Aún no hay premios. Los adultos pueden crearlos en ⚙️.</div>`}
+    }).join('')}</div>` : `<div class="empty"><span class="big">🎁</span>Aún no hay premios para ti. Los adultos pueden crearlos en el Panel.</div>`}
     ${mine.length ? `<h2>Mis canjes</h2><div class="card feed">${mine.map((r) => `<div class="it"><span class="e">${r.icon}</span><span class="grow">${esc(r.title)}</span><span class="chip tag ${r.rejected ? '' : r.delivered ? 'ok' : 'wait'}">${r.rejected ? 'Rechazado · puntos devueltos' : r.delivered ? 'Entregado' : 'Pendiente'}</span></div>`).join('')}</div>` : ''}`;
 }
 
@@ -433,9 +440,63 @@ function memberBadges(m) {
 }
 
 // Pestaña Familia: puntos de todos, podio, meta común y novedades
+// ---------- Gran premio (hucha) ----------
+const PIGGY_MARKS = [25, 50, 75, 100];
+function piggyCard(r, m) {
+  const pct = Math.min(100, Math.floor((m.points / r.cost) * 100));
+  const can = m.points >= r.cost;
+  return `<div class="card piggy ${can ? 'ready' : ''}">
+    <div class="row"><span class="piggyIc">${r.icon}</span><div class="grow"><div class="small muted">🐷 Gran premio${r.assignees.length ? ' · especial para ti' : ''}</div><h3>${esc(r.title)}</h3></div><div class="piggyPct">${pct}%</div></div>
+    <div class="bar gold piggyBar"><i style="width:${pct}%"></i>${PIGGY_MARKS.slice(0, 3).map((p) => `<span class="mark ${pct >= p ? 'on' : ''}" style="left:${p}%"></span>`).join('')}</div>
+    <div class="row between" style="margin-top:8px"><span class="small muted">⭐ ${Math.min(m.points, r.cost)} de ${r.cost}</span>${can ? `<button class="btn sm pink" data-a="redeem" data-id="${r.id}">¡Canjear!</button>` : `<span class="small"><b>Te faltan ${r.cost - m.points}</b></span>`}</div>
+  </div>`;
+}
+// Hitos (25 %, 50 %…) alcanzados en cada gran premio, para avisar al cruzar uno nuevo
+function piggyMarks(m) {
+  return Object.fromEntries(S.rewardsFor(m.id).filter((r) => r.big).map((r) => [r.id, PIGGY_MARKS.filter((p) => m.points >= (r.cost * p) / 100).length]));
+}
+function piggyToasts(m, before) {
+  const after = piggyMarks(m);
+  for (const [id, n] of Object.entries(after)) {
+    if (n <= (before[id] ?? n)) continue;
+    const r = S.reward(id), p = PIGGY_MARKS[n - 1];
+    setTimeout(() => { fx.sfx('badge'); G.bigText(p === 100 ? '¡Hucha llena!' : `¡${p} % ahorrado!`, `${r.icon} ${r.title}`, '#ffd23f'); }, 1600);
+  }
+}
+
+// ---------- Retos en familia ----------
+const GOAL_KIND = { missions: 'misiones', points: 'puntos', task: 'veces' };
+const shortDay = (d) => `${d.slice(8)}/${d.slice(5, 7)}`;
+function goalCard(g) {
+  const gs = S.goalStatus(g);
+  const t = g.kind === 'task' ? S.task(g.taskId) : null;
+  const who = gs.who.map((id) => S.member(id)).filter(Boolean);
+  const state = gs.done ? '<span class="chip tag ok">¡Conseguido!</span>' : gs.expired ? '<span class="chip tag">No conseguido</span>' : !gs.started ? '<span class="chip tag">Empieza pronto</span>' : `<span class="chip tag wait">${gs.daysLeft === 1 ? 'Último día' : `Quedan ${gs.daysLeft} días`}</span>`;
+  return `<div class="card goalCard ${gs.done ? 'done' : ''}">
+    <div class="row"><span class="piggyIc">${g.icon}</span><div class="grow"><h3>${esc(g.title)}</h3><div class="small muted">${g.kind === 'task' ? `«${esc(t ? t.title : 'tarea borrada')}» · ` : ''}${gs.progress} de ${gs.target} ${GOAL_KIND[g.kind]}</div></div>${state}</div>
+    <div class="bar ${gs.done ? '' : 'pink'}" style="margin:10px 0 8px"><i style="width:${gs.pct}%"></i></div>
+    <div class="row between wrap"><span class="goalWho">${who.slice(0, 6).map((x) => av(x, 26)).join('')}</span><span class="small">${g.bonus ? `<b style="color:var(--gold)">+${g.bonus} ⭐ cada uno</b>` : ''}${g.bonus && g.prize ? ' · ' : ''}${g.prize ? esc(g.prize) : ''}</span></div>
+  </div>`;
+}
+function goalsSection() {
+  const gs = S.visibleGoals();
+  return gs.length ? `<h2>🤝 Retos en familia</h2>${gs.map(goalCard).join('')}` : '';
+}
+// Recordatorio en Misiones: los retos activos en los que participa esta persona
+function goalsMini(m) {
+  const gs = S.visibleGoals(m.id).filter((g) => { const x = S.goalStatus(g); return x.started && !x.done && !x.expired; });
+  return gs.map((g) => { const x = S.goalStatus(g); return `<button class="goalMini" data-a="tab" data-tab="family"><span>${g.icon}</span><span class="grow ellipsis">Reto: ${esc(g.title)}</span><b>${x.progress}/${x.target}</b></button>`; }).join('');
+}
+function celebrateGoals(goals) {
+  (goals || []).forEach((g, i) => setTimeout(() => {
+    fx.sfx('levelup'); fx.confetti({ count: 200, emoji: [g.icon, '⭐'] });
+    G.bigText('¡Reto en familia conseguido!', `${g.title}${g.bonus ? ` · +${g.bonus} ⭐ cada uno` : ''}`, '#3ee6a8');
+  }, 900 + i * 2200));
+}
+
 function familyView() {
   const me = myId() || ui.memberId;
-  return `${rankView()}
+  return `${goalsSection()}${rankView()}
     <h2>Todos</h2>
     <div class="list">${st().members.map((x) => {
       const li = S.levelInfo(x.total), str = S.currentStreak(x);
@@ -454,7 +515,7 @@ function rankView() {
     ${r.length > 3 ? `<div class="list">${r.slice(3).map((x, i) => `<div class="rankRow"><span class="pos">${i + 4}</span>${av(x.m, 40)}<span class="grow">${esc(x.m.name)}</span><b style="color:var(--gold)">⭐ ${x.pts}</b></div>`).join('')}</div>` : ''}
     <div class="card goal">
       <div class="row between"><h3>🎯 Meta familiar</h3><span class="small muted">${goalPts}/${goal}</span></div>
-      <div class="bar" style="margin:10px 0 8px"><i style="width:${Math.min(100, Math.round((goalPts / goal) * 100))}%"></i></div>
+      <div class="bar" style="margin:10px 0 8px"><i style="width:${Math.min(100, Math.floor((goalPts / goal) * 100))}%"></i></div>
       <div class="small muted">Entre todos: ${esc(st().settings.goalReward)}</div>
     </div>`;
 }
@@ -464,7 +525,7 @@ function viewAdmin() {
   const pend = S.pendingList().length;
   const undelivered = S.pendingRedemptions().length;
   // Primero lo que espera a un adulto; después, lo que se configura
-  const tabs = [['approve', '✅ Misiones por revisar', pend], ['redeems', '🛍️ Premios por entregar', undelivered], ['tasks', '📋 Tareas'], ['rewards', '🎁 Tienda'], ['members', '👨‍👩‍👧 Familia'], ['settings', '⚙️ Ajustes']];
+  const tabs = [['approve', '✅ Misiones por revisar', pend], ['redeems', '🛍️ Premios por entregar', undelivered], ['tasks', '📋 Tareas'], ['goals', '🤝 Retos'], ['rewards', '🎁 Tienda'], ['members', '👨‍👩‍👧 Familia'], ['settings', '⚙️ Ajustes']];
   let body = '';
   switch (ui.adminTab) {
     case 'approve': body = adminApprove(); break;
@@ -472,6 +533,7 @@ function viewAdmin() {
     case 'members': body = adminMembers(); break;
     case 'rewards': body = adminRewards(); break;
     case 'redeems': body = adminRedeems(); break;
+    case 'goals': body = adminGoals(); break;
     default: body = adminSettings();
   }
   return `<div class="screen noNav">
@@ -487,14 +549,21 @@ function adminApprove() {
   if (!list.length) return `${hint}<div class="empty"><span class="big">😎</span>No hay misiones por revisar.</div>`;
   return `${hint}<div class="list stagger">${list.map((c) => {
     const m = S.member(c.memberId);
-    return `<div class="approval" data-comp="${c.id}">${m ? av(m, 44) : ''}<div class="grow"><b>${c.icon} ${esc(c.title)}</b><div class="small muted">${esc(m ? m.name : '?')} · ${ago(c.ts)} · +${c.points} ⭐${c.bonus ? ' (x2)' : ''}</div></div>
+    return `<div class="approval" data-comp="${c.id}">${m ? av(m, 44) : ''}${c.photo ? `<button class="photoThumb" data-a="viewPhoto" data-id="${c.id}" aria-label="Ver foto"><img src="${c.photo}" alt="Foto de la misión"></button>` : ''}<div class="grow"><b>${c.icon} ${esc(c.title)}</b><div class="small muted">${esc(m ? m.name : '?')} · ${ago(c.ts)} · +${c.points} ⭐${c.bonus ? ' (x2)' : ''}</div></div>
       <button class="iconBtn" data-a="reject" data-id="${c.id}" aria-label="Rechazar">✖️</button><button class="iconBtn" style="background:#3ee6a833" data-a="approve" data-id="${c.id}" aria-label="Aprobar">✔️</button></div>`;
   }).join('')}</div>`;
 }
 
+// Para quién es una tarea o un premio: todos, ciertas personas, o nadie si se borró a quien era
+function whoText(item) {
+  if (!item.assignees.length) return 'Todos';
+  return item.assignees.map((id) => S.member(id)?.name).filter(Boolean).join(', ') || 'Nadie (persona eliminada)';
+}
+const MODE_TEXT = { first: 'la hace el primero', each: 'cada uno la suya' };
+
 function adminTasks() {
   const ts = st().tasks;
-  const names = (t) => (t.assignees.length ? t.assignees.map((id) => S.member(id)?.name).filter(Boolean).join(', ') : 'Cualquiera');
+  const names = (t) => `${whoText(t)} · ${MODE_TEXT[t.mode]}`;
   return `<div class="row" style="margin-bottom:12px"><button class="btn sm grow" data-a="newTask">➕ Nueva tarea</button><button class="btn sm ghost grow" data-a="taskTemplates">📚 Plantillas</button></div>
     ${ts.length ? `<div class="list stagger">${ts.map((t) => `<div class="adminItem taskRow ${t.active ? '' : 'off'}"><div class="row grow" style="flex-basis:100%"><span class="ic">${t.icon}</span><div class="grow"><b class="ellipsis" style="display:block">${esc(t.title)}</b><div class="small muted">${S.FREQ_LABEL[t.freq]} · ${esc(names(t))}${t.approval ? ' · 👀 con revisión' : ''}</div></div></div>
       <div class="stepper sm"><button data-a="taskPts" data-id="${t.id}" data-d="-5" aria-label="Menos puntos">−</button><span class="v" id="tp-${t.id}">${t.points}</span><button data-a="taskPts" data-id="${t.id}" data-d="5" aria-label="Más puntos">+</button></div>
@@ -514,10 +583,47 @@ function adminMembers() {
     }).join('')}</div>`;
 }
 
+function adminGoals() {
+  const gs = st().goals.slice().sort((a, b) => b.createdAt - a.createdAt);
+  const hint = '<p class="panelHint">Un reto en familia es un objetivo común: por ejemplo, 20 misiones entre todos esta semana. Al conseguirlo, cada participante gana el bonus.</p>';
+  return `${hint}<button class="btn sm block" data-a="newGoal" style="margin-bottom:12px">➕ Nuevo reto</button>
+    ${gs.length ? `<div class="list stagger">${gs.map((g) => { const x = S.goalStatus(g); return `<div class="adminItem"><span class="ic">${g.icon}</span><div class="grow"><b>${esc(g.title)}</b><div class="small muted">${x.progress}/${x.target} ${GOAL_KIND[g.kind]} · ${esc(whoText({ assignees: g.participants }))} · hasta el ${shortDay(g.end)}${x.done ? ' · ✅' : x.expired ? ' · terminado' : ''}</div></div><button class="iconBtn" data-a="editGoal" data-id="${g.id}" aria-label="Editar">✏️</button></div>`; }).join('')}</div>`
+      : '<div class="empty"><span class="big">🤝</span>Aún no hay retos.</div>'}`;
+}
+function goalEditor(id) {
+  const g = id ? S.goal(id) : null;
+  const ts = st().tasks.filter((t) => t.active);
+  draft = { kind: 'goal', id, icon: g ? g.icon : '🤝', goalKind: g ? g.kind : 'missions', target: g ? g.target : 10, taskId: g ? g.taskId : ts[0]?.id || null, assignees: g ? [...g.participants] : [], duration: 'week', bonus: g ? g.bonus : 20 };
+  openModal(`${sheetHead(g ? 'Editar reto' : 'Nuevo reto en familia')}
+    <label class="f"><span>Nombre del reto</span><input class="inp" id="gTitle" maxlength="40" placeholder="Ej: Semana sin platos sucios" value="${esc(g ? g.title : '')}"></label>
+    <div class="f"><span class="muted small" style="display:block;margin-bottom:6px">Icono</span><div class="emojis">${['🤝', '🏆', '🚀', '🔥', '⭐', '🎯', '🧹', '🫧', '🍕', '🎬', '🏖️', '💪'].map((e) => `<button class="${draft.icon === e ? 'on' : ''}" data-a="pick" data-k="icon" data-v="${e}">${e}</button>`).join('')}</div></div>
+    <div class="f"><span class="muted small" style="display:block;margin-bottom:6px">¿Qué hay que conseguir?</span><div class="pick">
+      ${Object.entries({ missions: '✅ Misiones', points: '⭐ Puntos', task: '📋 Una tarea concreta' }).map(([k, l]) => `<button class="${draft.goalKind === k ? 'on' : ''}" data-a="pick" data-k="goalKind" data-v="${k}">${l}</button>`).join('')}
+    </div></div>
+    <div class="f" id="goalTaskBox" style="display:${draft.goalKind === 'task' ? 'block' : 'none'}"><span class="muted small" style="display:block;margin-bottom:6px">¿Qué tarea?</span><div class="pick">${ts.map((t) => `<button class="${draft.taskId === t.id ? 'on' : ''}" data-a="pick" data-k="taskId" data-v="${t.id}">${t.icon} ${esc(t.title)}</button>`).join('') || '<span class="small muted">No hay tareas activas</span>'}</div></div>
+    <div class="row between f"><span class="muted">Objetivo</span><div class="stepper"><button data-a="step" data-k="target" data-d="-1" data-min="1" data-max="100000" id="gStepDown">−</button><span class="v" id="v-target">${draft.target}</span><button data-a="step" data-k="target" data-d="1" data-min="1" data-max="100000" id="gStepUp">+</button></div></div>
+    ${assignPicker('¿Quién participa?')}
+    ${g ? `<p class="small muted">Del ${shortDay(g.start)} al ${shortDay(g.end)}</p>` : `<div class="f"><span class="muted small" style="display:block;margin-bottom:6px">¿Cuánto dura?</span><div class="pick">${Object.entries(S.GOAL_DURATIONS).map(([k, l]) => `<button class="${draft.duration === k ? 'on' : ''}" data-a="pick" data-k="duration" data-v="${k}">${l}</button>`).join('')}</div></div>`}
+    <div class="row between f"><span class="muted">Bonus para cada uno</span><div class="stepper"><button data-a="step" data-k="bonus" data-d="-5" data-min="0" data-max="1000">−</button><span class="v" id="v-bonus">${draft.bonus}</span><button data-a="step" data-k="bonus" data-d="5" data-min="0" data-max="1000">+</button></div></div>
+    <label class="f"><span>Premio común (opcional)</span><input class="inp" id="gPrize" maxlength="60" placeholder="Ej: Noche de pizza" value="${esc(g ? g.prize : '')}"></label>
+    <button class="btn block mint" data-a="saveGoal">Guardar reto</button>
+    ${g ? '<button class="btn block danger" style="margin-top:12px" data-a="deleteGoal">Eliminar reto</button>' : ''}`);
+  goalKindChanged();
+}
+// Puntos se cuentan de 10 en 10; misiones y tareas, de 1 en 1
+function goalKindChanged() {
+  const box = document.getElementById('goalTaskBox');
+  if (!box || draft.kind !== 'goal') return;
+  box.style.display = draft.goalKind === 'task' ? 'block' : 'none';
+  const step = draft.goalKind === 'points' ? 10 : 1;
+  document.getElementById('gStepDown').dataset.d = -step;
+  document.getElementById('gStepUp').dataset.d = step;
+}
+
 function adminRewards() {
   const rs = st().rewards;
   return `<button class="btn sm block" data-a="newReward" style="margin-bottom:12px">➕ Nuevo premio</button>
-    ${rs.length ? `<div class="list stagger">${rs.map((r) => `<div class="adminItem"><span class="ic">${r.icon}</span><div class="grow"><b>${esc(r.title)}</b><div class="small muted">⭐ ${r.cost}</div></div><button class="iconBtn" data-a="editReward" data-id="${r.id}" aria-label="Editar">✏️</button></div>`).join('')}</div>`
+    ${rs.length ? `<div class="list stagger">${rs.map((r) => `<div class="adminItem"><span class="ic">${r.icon}</span><div class="grow"><b>${r.big ? '🏆 ' : ''}${esc(r.title)}</b><div class="small muted">⭐ ${r.cost} · ${esc(whoText(r))}${r.big ? ' · gran premio' : ''}</div></div><button class="iconBtn" data-a="editReward" data-id="${r.id}" aria-label="Editar">✏️</button></div>`).join('')}</div>`
       : `<div class="empty"><span class="big">🎁</span>Sin premios todavía.</div>`}`;
 }
 
@@ -686,29 +792,41 @@ function renderAvOpts() {
 // --- Editor de tarea ---
 function taskEditor(id) {
   const t = id ? S.task(id) : null;
-  draft = { kind: 'task', id, icon: t ? t.icon : '⭐', points: t ? t.points : 10, freq: t ? t.freq : 'daily', assignees: t ? [...t.assignees] : [] };
+  draft = { kind: 'task', id, icon: t ? t.icon : '⭐', points: t ? t.points : 10, freq: t ? t.freq : 'daily', assignees: t ? [...t.assignees] : [], mode: t ? t.mode : 'first' };
   const ms = st().members;
   openModal(`${sheetHead(t ? 'Editar tarea' : 'Nueva tarea')}
     <label class="f"><span>¿Qué hay que hacer?</span><input class="inp" id="tTitle" maxlength="40" placeholder="Ej: Recoger los juguetes" value="${esc(t ? t.title : '')}"></label>
     <div class="f"><span class="muted small" style="display:block;margin-bottom:6px">Icono</span><div class="emojis">${S.TASK_ICONS.map((e) => `<button class="${draft.icon === e ? 'on' : ''}" data-a="pick" data-k="icon" data-v="${e}">${e}</button>`).join('')}</div></div>
     <div class="row between f"><span class="muted">Puntos</span><div class="stepper"><button data-a="step" data-k="points" data-d="-5">−</button><span class="v" id="v-points">${draft.points}</span><button data-a="step" data-k="points" data-d="5">+</button></div></div>
     <div class="f"><span class="muted small" style="display:block;margin-bottom:6px">Frecuencia</span><div class="pick">${Object.entries(S.FREQ_LABEL).map(([k, l]) => `<button class="${draft.freq === k ? 'on' : ''}" data-a="pick" data-k="freq" data-v="${k}">${l}</button>`).join('')}</div></div>
-    <div class="f"><span class="muted small" style="display:block;margin-bottom:6px">¿Quién puede hacerla?</span><div class="pick" id="assignPick">
-      <button class="${draft.assignees.length ? '' : 'on'}" data-a="anyone">🙋 Cualquiera (el primero)</button>
-      ${ms.map((m) => `<button class="${draft.assignees.includes(m.id) ? 'on' : ''}" data-a="assign" data-id="${m.id}">${esc(m.name)}</button>`).join('')}
-    </div><div class="small muted" style="margin-top:6px">Si eliges personas, cada una tiene que hacer la suya.</div></div>
+    ${assignPicker('¿Quién puede hacerla?')}
+    <div class="f"><span class="muted small" style="display:block;margin-bottom:6px">¿Cuántas veces cuenta?</span><div class="pick">
+      <button class="${draft.mode === 'first' ? 'on' : ''}" data-a="pick" data-k="mode" data-v="first">🏁 Una vez: la hace el primero</button>
+      <button class="${draft.mode === 'each' ? 'on' : ''}" data-a="pick" data-k="mode" data-v="each">👥 Cada uno la suya</button>
+    </div><div class="small muted" style="margin-top:6px">«Una vez»: cuando alguien la hace, ya no está para los demás. «Cada uno»: todos los elegidos pueden hacerla y ganan sus puntos.</div></div>
     <label class="switch"><span>👀 Requiere aprobación de un adulto</span><input type="checkbox" id="tApproval" ${t && t.approval ? 'checked' : ''}><span class="tg"></span></label>
+    <label class="switch"><span>📷 Pedir foto como prueba (siempre se revisa)</span><input type="checkbox" id="tPhoto" ${t && t.photo ? 'checked' : ''}><span class="tg"></span></label>
     <button class="btn block mint" data-a="saveTask">Guardar tarea</button>
     ${t ? `<button class="btn block danger" style="margin-top:12px" data-a="deleteTask">Eliminar tarea</button>` : ''}`);
 }
 
+// Elegir para quién: todos (lista vacía) o una o varias personas. Lo usan tareas y premios.
+function assignPicker(label) {
+  return `<div class="f"><span class="muted small" style="display:block;margin-bottom:6px">${label}</span><div class="pick" id="assignPick">
+      <button class="${draft.assignees.length ? '' : 'on'}" data-a="anyone">🙋 Todos</button>
+      ${st().members.map((m) => `<button class="${draft.assignees.includes(m.id) ? 'on' : ''}" data-a="assign" data-id="${m.id}">${esc(m.name)}</button>`).join('')}
+    </div><div class="small muted" style="margin-top:6px">Puedes elegir una persona o varias.</div></div>`;
+}
+
 function rewardEditor(id) {
   const r = id ? S.reward(id) : null;
-  draft = { kind: 'reward', id, icon: r ? r.icon : '🎁', cost: r ? r.cost : 50 };
+  draft = { kind: 'reward', id, icon: r ? r.icon : '🎁', cost: r ? r.cost : 50, assignees: r ? [...r.assignees] : [] };
   openModal(`${sheetHead(r ? 'Editar premio' : 'Nuevo premio')}
     <label class="f"><span>Premio</span><input class="inp" id="rTitle" maxlength="40" placeholder="Ej: Ir al parque de bolas" value="${esc(r ? r.title : '')}"></label>
     <div class="f"><span class="muted small" style="display:block;margin-bottom:6px">Icono</span><div class="emojis">${S.REWARD_ICONS.map((e) => `<button class="${draft.icon === e ? 'on' : ''}" data-a="pick" data-k="icon" data-v="${e}">${e}</button>`).join('')}</div></div>
     <div class="row between f"><span class="muted">Precio en puntos</span><div class="stepper"><button data-a="step" data-k="cost" data-d="-10">−</button><span class="v" id="v-cost">${draft.cost}</span><button data-a="step" data-k="cost" data-d="10">+</button></div></div>
+    ${assignPicker('¿Para quién es?')}
+    <label class="switch"><span>🏆 Gran premio: se muestra como una hucha para ir ahorrando</span><input type="checkbox" id="rBig" ${r && r.big ? 'checked' : ''}><span class="tg"></span></label>
     <button class="btn block mint" data-a="saveReward">Guardar premio</button>
     ${r ? `<button class="btn block danger" style="margin-top:12px" data-a="deleteReward">Eliminar premio</button>` : ''}`);
 }
@@ -952,11 +1070,25 @@ const actions = {
 
   // misiones
   complete(el) {
+    const t0 = S.task(el.dataset.id);
+    if (t0 && t0.photo && !el.dataset.photoDone) {
+      el.disabled = true;
+      takePhoto().then((photo) => {
+        el.disabled = false;
+        if (!photo) return toast('📷', 'Para esta misión hace falta una foto');
+        actions.completeWith(el, photo);
+      });
+      return;
+    }
+    actions.completeWith(el, null);
+  },
+  completeWith(el, photo) {
     const m = S.member(ui.memberId);
+    const piggyBefore = piggyMarks(m);
     const goalBefore = S.familyWeekPoints();
     const rankBefore = S.weekRank(m.id);
     const t = S.task(el.dataset.id);
-    const res = S.completeTask(el.dataset.id, ui.memberId);
+    const res = S.completeTask(el.dataset.id, ui.memberId, { photo });
     if (!res) return;
     const chestWasReady = !res.pending && S.dailyChestReady(m.id);
     const lucky = !res.pending && !chestWasReady ? S.rollLuckyChest(m.id) : null;
@@ -993,6 +1125,8 @@ const actions = {
       }
       if (lucky) enqueueModal(() => chestModal('¡Cofre sorpresa!', m.id, lucky.pts));
       handleAward(res, m, goalBefore);
+      celebrateGoals(res.goals);
+      piggyToasts(m, piggyBefore);
     }
     (card ? G.completeCard(card) : Promise.resolve()).then(() => { if (modalOpen()) ui.pendingRender = true; else render(); });
   },
@@ -1068,7 +1202,8 @@ const actions = {
 
   redeem(el) {
     const r = S.reward(el.dataset.id), m = S.member(ui.memberId);
-    if (!r || m.points < r.cost) { fail('No tienes puntos suficientes para este premio'); return render(); }
+    if (!r || !S.isFor(r, m.id)) { fail('Este premio no está disponible para ti'); return render(); }
+    if (m.points < r.cost) { fail('No tienes puntos suficientes para este premio'); return render(); }
     confirmDialog({ icon: r.icon, title: `¿Canjear «${esc(r.title)}»?`, text: `Gastarás ⭐ ${r.cost}. Te quedarán ${m.points - r.cost}.`, ok: '¡Sí, lo quiero!', cancel: 'Mejor no' }).then((yes) => {
       if (!yes) return;
       const res = S.redeem(r.id, m.id);
@@ -1094,11 +1229,14 @@ const actions = {
     draft[el.dataset.k] = el.dataset.v;
     el.parentElement.querySelectorAll('.on').forEach((b) => b.classList.remove('on'));
     el.classList.add('on');
+    if (el.dataset.k === 'goalKind') goalKindChanged();
     fx.sfx('tap');
   },
   step(el) {
     const k = el.dataset.k;
-    draft[k] = Math.min(1000, Math.max(5, draft[k] + +el.dataset.d));
+    // data-min y data-max permiten otros límites (p. ej. retos desde 1 misión); por defecto, de 5 a 1000
+    const min = el.dataset.min != null ? +el.dataset.min : 5, max = el.dataset.max != null ? +el.dataset.max : 1000;
+    draft[k] = Math.min(max, Math.max(min, draft[k] + +el.dataset.d));
     document.getElementById('v-' + k).textContent = draft[k];
     fx.sfx('tap'); fx.haptic('light');
   },
@@ -1231,7 +1369,7 @@ const actions = {
   saveTask() {
     const title = document.getElementById('tTitle').value.trim();
     if (!title) return fail('Escribe qué hay que hacer');
-    const data = { title, icon: draft.icon, points: draft.points, freq: draft.freq, assignees: draft.assignees, approval: document.getElementById('tApproval').checked };
+    const data = { title, icon: draft.icon, points: draft.points, freq: draft.freq, assignees: draft.assignees, mode: draft.mode, photo: document.getElementById('tPhoto').checked, approval: document.getElementById('tApproval').checked || document.getElementById('tPhoto').checked };
     if (draft.id) S.updateTask(draft.id, data); else S.addTask(data);
     fx.sfx('complete'); S.commit(); closeModal(); render();
     toast(draft.icon, draft.id ? 'Tarea actualizada' : 'Tarea creada');
@@ -1248,7 +1386,7 @@ const actions = {
     const avail = S.TASK_TEMPLATES.map((t, i) => ({ ...t, i })).filter((t) => !have.has(t.title));
     draft = { kind: 'tpl' };
     openModal(`${sheetHead('Añadir desde plantillas')}
-      ${avail.length ? `<div class="tplList" id="tplAdd">${avail.map((t) => `<label><input type="checkbox" value="${t.i}"><span class="e">${t.icon}</span><span class="grow">${esc(t.title)}<br><span class="small muted">${S.FREQ_LABEL[t.freq]} · ${t.points} pts</span></span></label>`).join('')}</div>
+      ${avail.length ? `<div class="tplList" id="tplAdd">${avail.map((t) => `<label><input type="checkbox" value="${t.i}"><span class="e">${t.icon}</span><span class="grow">${esc(t.title)}<br><span class="small muted">${S.FREQ_LABEL[t.freq]} · ${t.points} pts · ${MODE_TEXT[t.mode || 'first']}</span></span></label>`).join('')}</div>
       <button class="btn block mint" data-a="addTemplates">Añadir seleccionadas</button>` : '<div class="empty">Ya tienes todas las plantillas 👌</div>'}`);
   },
   addTemplates() {
@@ -1271,6 +1409,7 @@ const actions = {
     row && row.animate([{ transform: 'translateX(0)', opacity: 1 }, { transform: 'translateX(60px)', opacity: 0 }], { duration: 350, fill: 'forwards' });
     setTimeout(render, 360);
     if (m) handleAward(res, m, goalBefore);
+    celebrateGoals(res?.goals);
   },
   reject(el) {
     S.reject(el.dataset.id); S.commit();
@@ -1280,13 +1419,41 @@ const actions = {
     setTimeout(render, 360);
   },
 
+  // retos en familia (admin)
+  newGoal() { goalEditor(null); },
+  editGoal(el) { goalEditor(el.dataset.id); },
+  saveGoal() {
+    const title = document.getElementById('gTitle').value.trim();
+    if (!title) return fail('Ponle un nombre al reto');
+    if (draft.goalKind === 'task' && !draft.taskId) return fail('Elige la tarea del reto');
+    const data = { title, icon: draft.icon, kind: draft.goalKind, target: draft.target, taskId: draft.goalKind === 'task' ? draft.taskId : null, participants: draft.assignees, bonus: draft.bonus, prize: document.getElementById('gPrize').value.trim() };
+    if (draft.id) S.updateGoal(draft.id, data); else S.addGoal({ ...data, duration: draft.duration });
+    const done = S.checkFamilyGoals(); // por si ya se cumple con lo hecho
+    fx.sfx('complete'); S.commit(); closeModal(); render();
+    toast(draft.icon, draft.id ? 'Reto actualizado' : 'Reto creado');
+    celebrateGoals(done);
+  },
+  deleteGoal() {
+    const g = S.goal(draft.id);
+    confirmDialog({ icon: '🗑️', title: `¿Eliminar «${esc(g.title)}»?`, text: 'Los bonus ya ganados no se pierden.', ok: 'Eliminar', danger: true }).then((yes) => {
+      if (!yes) return;
+      S.removeGoal(g.id); S.commit(); render();
+    });
+  },
+  viewPhoto(el) {
+    const c = S.state.completions.find((x) => x.id === el.dataset.id);
+    if (!c || !c.photo) return;
+    draft = { kind: 'photo' };
+    openModal(`<h3 style="font-size:20px">${c.icon} ${esc(c.title)}</h3><img class="photoBig" src="${c.photo}" alt="Foto de la misión"><div class="btns"><button class="btn block" data-a="close">Cerrar</button></div>`, { dialog: true });
+  },
+
   // premios (admin)
   newReward() { rewardEditor(null); },
   editReward(el) { rewardEditor(el.dataset.id); },
   saveReward() {
     const title = document.getElementById('rTitle').value.trim();
     if (!title) return fail('Escribe el premio');
-    const data = { title, icon: draft.icon, cost: draft.cost };
+    const data = { title, icon: draft.icon, cost: draft.cost, assignees: draft.assignees, big: document.getElementById('rBig').checked };
     if (draft.id) S.updateReward(draft.id, data); else S.addReward(data);
     fx.sfx('complete'); S.commit(); closeModal(); render();
   },
@@ -1519,7 +1686,11 @@ function sky() {
         }
       }
       // Lo que hacen los demás (a los peques no les avisamos de tareas pendientes de otros)
-      newLogs.filter((l) => !me || l.memberId !== me.id).filter((l) => !(me && me.role !== 'adult' && l.type === 'pending')).slice(0, 3).reverse()
+      // Retos en familia conseguidos en otro móvil (o que este detecta ahora): se celebran en todos
+      celebrateGoals(newLogs.filter((l) => l.type === 'goal').map((l) => S.goal(l.id.replace('log-goal-', ''))).filter(Boolean));
+      const lateGoals = S.checkFamilyGoals();
+      if (lateGoals.length) { S.commit(); if (canRepaint()) render(); else ui.pendingRender = true; celebrateGoals(lateGoals); }
+      newLogs.filter((l) => l.type !== 'goal').filter((l) => !me || l.memberId !== me.id).filter((l) => !(me && me.role !== 'adult' && l.type === 'pending')).slice(0, 3).reverse()
         .forEach((l, i) => setTimeout(() => { fx.sfx(l.type === 'pending' ? 'pending' : 'coin'); toast(l.icon, esc(l.text)); }, 300 + i * 1300));
     },
     status() {

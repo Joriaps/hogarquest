@@ -82,7 +82,9 @@ async function ghSave(code, fam) {
 }
 
 function fileContent(state) {
-  return JSON.stringify({ actualizado: new Date().toISOString(), familia: state.familyName, resumen: summary(state), estado: state }, null, 1);
+  // Las fotos de prueba no se guardan en GitHub (su historial las conservaría para siempre): viven en los móviles y en memoria
+  const estado = { ...state, completions: state.completions.map(({ photo, ...c }) => c) };
+  return JSON.stringify({ actualizado: new Date().toISOString(), familia: state.familyName, resumen: summary(state), estado }, null, 1);
 }
 
 // ---------- Almacenamiento ----------

@@ -1,7 +1,7 @@
 // Estado de la app, persistencia local y acciones del juego. La lógica pura está en model.js.
 import { Capacitor } from '@capacitor/core';
 import { Preferences } from '@capacitor/preferences';
-import { emptyState, migrate, recompute, levelInfo, dayKey, weekStart, weekPointsOf, memberStats as statsOf } from './model.js';
+import { emptyState, migrate, recompute, levelInfo, dayKey, addDays, weekStart, weekPointsOf, goalProgress, memberStats as statsOf } from './model.js';
 
 export { dayKey, addDays, weekStart, levelInfo, xpForLevel, BADGES } from './model.js';
 
@@ -13,15 +13,15 @@ const touch = (o) => { o.u = now(); return o; };
 
 // ---------- Plantillas ----------
 export const TASK_TEMPLATES = [
-  { title: 'Hacer la cama', icon: '🛏️', points: 10, freq: 'daily' },
+  { title: 'Hacer la cama', icon: '🛏️', points: 10, freq: 'daily', mode: 'each' },
   { title: 'Poner la mesa', icon: '🍽️', points: 10, freq: 'daily' },
   { title: 'Quitar la mesa', icon: '🧽', points: 10, freq: 'daily' },
   { title: 'Fregar los platos', icon: '🫧', points: 20, freq: 'daily' },
   { title: 'Sacar la basura', icon: '🗑️', points: 15, freq: 'daily' },
-  { title: 'Ordenar la habitación', icon: '🧸', points: 20, freq: 'daily' },
-  { title: 'Hacer los deberes', icon: '📚', points: 15, freq: 'daily' },
+  { title: 'Ordenar la habitación', icon: '🧸', points: 20, freq: 'daily', mode: 'each' },
+  { title: 'Hacer los deberes', icon: '📚', points: 15, freq: 'daily', mode: 'each' },
   { title: 'Dar de comer a la mascota', icon: '🐶', points: 10, freq: 'daily' },
-  { title: 'Lavarse los dientes', icon: '🪥', points: 5, freq: 'daily' },
+  { title: 'Lavarse los dientes', icon: '🪥', points: 5, freq: 'daily', mode: 'each' },
   { title: 'Barrer o aspirar', icon: '🧹', points: 30, freq: 'weekly' },
   { title: 'Doblar la ropa', icon: '👕', points: 20, freq: 'weekly' },
   { title: 'Poner la lavadora', icon: '🧺', points: 20, freq: 'weekly' },
@@ -155,11 +155,13 @@ function addDaysLocal(key, n) {
 // ---------- Tareas ----------
 export const task = (id) => state.tasks.find((t) => t.id === id);
 export function addTask(t) {
-  const nt = touch({ id: uid(), title: t.title.trim(), icon: t.icon || '⭐', points: Math.max(1, +t.points || 10), freq: t.freq || 'daily', assignees: t.assignees || [], approval: !!t.approval, active: true, createdAt: now() });
+  const assignees = t.assignees || [];
+  const mode = t.mode || (assignees.length ? 'each' : 'first');
+  const nt = touch({ id: uid(), title: t.title.trim(), icon: t.icon || '⭐', points: Math.max(1, +t.points || 10), freq: t.freq || 'daily', assignees, mode, approval: !!t.approval || !!t.photo, photo: !!t.photo, active: true, createdAt: now() });
   state.tasks.push(nt);
   return nt;
 }
-export function updateTask(id, patch) { const t = task(id); if (t) touch(Object.assign(t, patch)); }
+export function updateTask(id, patch) { const t = task(id); if (t) { touch(Object.assign(t, patch)); if (t.photo) t.approval = true; } }
 export function removeTask(id) { remove('tasks', id); }
 
 function periodStart(freq) {
@@ -181,15 +183,18 @@ export function bonusTaskId() {
 // Estado de una tarea para un miembro: 'todo' | 'pending' | 'done' | 'taken'
 export function taskStatus(t, memberId) {
   const start = periodStart(t.freq);
-  const shared = t.assignees.length === 0;
-  const c = state.completions.find((c) => c.taskId === t.id && c.status !== 'rejected' && c.day >= start && (shared || c.memberId === memberId));
+  const once = t.mode === 'first'; // una sola vez por periodo: la primera persona que la hace la "gana"
+  const c = state.completions.find((c) => c.taskId === t.id && c.status !== 'rejected' && c.day >= start && (once || c.memberId === memberId));
   if (!c) return { status: 'todo' };
   if (c.memberId !== memberId) return { status: 'taken', by: c.memberId, completion: c };
   return { status: c.status === 'pending' ? 'pending' : 'done', completion: c };
 }
+// Lista vacía = todos; si no, solo las personas elegidas (vale igual para tareas y premios).
+export const isFor = (item, memberId) => item.assignees.length === 0 || item.assignees.includes(memberId);
 export function tasksFor(memberId) {
-  return state.tasks.filter((t) => t.active && (t.assignees.length === 0 || t.assignees.includes(memberId)));
+  return state.tasks.filter((t) => t.active && isFor(t, memberId));
 }
+export const rewardsFor = (memberId) => state.rewards.filter((r) => isFor(r, memberId));
 
 // Aplica un cambio que da o quita puntos y devuelve subida de nivel y logros nuevos.
 function rescore(memberId, mutate) {
@@ -204,7 +209,7 @@ function rescore(memberId, mutate) {
 }
 
 // Completa una tarea. Devuelve info para las animaciones.
-export function completeTask(taskId, memberId) {
+export function completeTask(taskId, memberId, { photo = null } = {}) {
   const t = task(taskId), m = member(memberId);
   if (!t || !m || taskStatus(t, memberId).status !== 'todo') return null;
   const bonus = bonusTaskId() === t.id;
@@ -213,6 +218,7 @@ export function completeTask(taskId, memberId) {
   const id = `c-${taskId}-${memberId}-${periodStart(t.freq)}`;
   state.completions = state.completions.filter((x) => x.id !== id); // una rechazada se puede volver a hacer
   const c = touch({ id, taskId, memberId, ts: d.getTime(), day: dayKey(d), points: t.points * (bonus ? 2 : 1), bonus, status: t.approval ? 'pending' : 'approved', title: t.title, icon: t.icon });
+  if (c.status === 'pending' && photo) c.photo = photo;
   if (c.status === 'pending') {
     state.completions.push(c);
     addLog('pending', memberId, `${m.name} ha hecho «${t.title}» (pendiente de aprobar)`, '⏳');
@@ -220,7 +226,7 @@ export function completeTask(taskId, memberId) {
   }
   const res = rescore(memberId, () => state.completions.push(c));
   addLog('done', m.id, `${m.name} completó «${c.title}» +${c.points}${c.bonus ? ' (x2)' : ''}`, c.icon);
-  return { pending: false, completion: c, ...withGameRewards(memberId, res) };
+  return { pending: false, completion: c, ...withGameRewards(memberId, res), goals: checkFamilyGoals() };
 }
 
 export function approve(completionId) {
@@ -228,14 +234,14 @@ export function approve(completionId) {
   if (!c || c.status !== 'pending') return null;
   const m = member(c.memberId);
   if (!m) return null;
-  const res = rescore(c.memberId, () => { c.status = 'approved'; touch(c); });
+  const res = rescore(c.memberId, () => { c.status = 'approved'; delete c.photo; touch(c); }); // la foto ya no hace falta
   addLog('done', m.id, `${m.name} completó «${c.title}» +${c.points}${c.bonus ? ' (x2)' : ''}`, c.icon);
-  return withGameRewards(c.memberId, res, c.day); // cuenta para el día en que se hizo, aunque se apruebe más tarde
+  return { ...withGameRewards(c.memberId, res, c.day), goals: checkFamilyGoals() }; // cuenta para el día en que se hizo, aunque se apruebe más tarde
 }
 export function reject(completionId) {
   const c = state.completions.find((x) => x.id === completionId);
   if (!c || c.status !== 'pending') return;
-  c.status = 'rejected'; touch(c);
+  c.status = 'rejected'; delete c.photo; touch(c);
   const m = member(c.memberId);
   addLog('rejected', c.memberId, `«${c.title}» de ${m ? m.name : '?'} no se aprobó`, '↩️');
 }
@@ -244,7 +250,7 @@ export const pendingList = () => state.completions.filter((c) => c.status === 'p
 // ---------- Premios ----------
 export const reward = (id) => state.rewards.find((r) => r.id === id);
 export function addReward(r) {
-  const nr = touch({ id: uid(), title: r.title.trim(), icon: r.icon || '🎁', cost: Math.max(1, +r.cost || 50), createdAt: now() });
+  const nr = touch({ id: uid(), title: r.title.trim(), icon: r.icon || '🎁', cost: Math.max(1, +r.cost || 50), assignees: r.assignees || [], big: !!r.big, createdAt: now() });
   state.rewards.push(nr);
   return nr;
 }
@@ -252,7 +258,7 @@ export function updateReward(id, patch) { const r = reward(id); if (r) touch(Obj
 export function removeReward(id) { remove('rewards', id); }
 export function redeem(rewardId, memberId) {
   const r = reward(rewardId), m = member(memberId);
-  if (!r || !m || m.points < r.cost) return null;
+  if (!r || !m || !isFor(r, memberId) || m.points < r.cost) return null;
   const res = rescore(memberId, () => state.redemptions.unshift(touch({ id: uid(), rewardId, memberId, ts: now(), cost: r.cost, title: r.title, icon: r.icon, delivered: false })));
   addLog('redeem', memberId, `${m.name} canjeó «${r.title}» (-${r.cost})`, r.icon);
   return res;
@@ -389,6 +395,48 @@ export function rollLuckyChest(memberId, chance = 0.2) {
 // Accesorios que se ganan subiendo de nivel
 export const ACCESSORY_LEVEL = { none: 1, party: 1, flower: 1, bow: 1, cap: 2, glasses: 2, catEars: 3, sunglasses: 3, headphones: 4, halo: 5, wizard: 6, crown: 8 };
 
+// ---------- Retos en familia ----------
+// Los crea un adulto: N misiones (o puntos, o una tarea concreta) entre los participantes antes de una fecha.
+// Al conseguirlo, cada participante recibe el bonus una sola vez, aunque varios móviles lo detecten a la vez.
+export const goal = (id) => state.goals.find((g) => g.id === id);
+export const GOAL_DURATIONS = { week: 'Esta semana', d7: '7 días', d14: '14 días', d30: '30 días' };
+export function goalDates(duration) {
+  const today = dayKey();
+  if (duration === 'week') return { start: weekStart(), end: addDays(weekStart(), 6) };
+  return { start: today, end: addDays(today, { d7: 6, d14: 13, d30: 29 }[duration] ?? 6) };
+}
+export function addGoal(g) {
+  const ng = touch({ id: uid(), title: g.title.trim(), icon: g.icon || '🤝', kind: g.kind || 'missions', target: Math.max(1, +g.target || 10), taskId: g.kind === 'task' ? g.taskId : null, participants: g.participants || [], ...goalDates(g.duration || 'week'), bonus: Math.max(0, +g.bonus || 0), prize: (g.prize || '').trim(), createdAt: now() });
+  state.goals.push(ng);
+  return ng;
+}
+export function updateGoal(id, patch) { const g = goal(id); if (g) touch(Object.assign(g, patch)); }
+export function removeGoal(id) { remove('goals', id); }
+export function goalStatus(g) {
+  const p = goalProgress(state, g), today = dayKey();
+  const daysLeft = Math.max(0, Math.round((new Date(g.end + 'T12:00') - new Date(today + 'T12:00')) / 864e5) + 1);
+  return { ...p, pct: Math.min(100, Math.round((p.progress / p.target) * 100)), started: today >= g.start, expired: !p.done && today > g.end, daysLeft };
+}
+// Retos visibles: activos, recién conseguidos o recién caducados (3 días); con memberId, solo los suyos
+export function visibleGoals(memberId = null) {
+  const limit = addDays(dayKey(), -3);
+  return state.goals.filter((g) => g.end >= limit && (!memberId || !g.participants.length || g.participants.includes(memberId)));
+}
+export function checkFamilyGoals() {
+  const done = [];
+  for (const g of state.goals) {
+    const st = goalStatus(g);
+    if (!st.done) continue;
+    const logId = 'log-goal-' + g.id;
+    if (state.log.some((l) => l.id === logId)) continue;
+    if (g.bonus) for (const mid of st.who) if (member(mid) && !hasAdj(`goal-${g.id}-${mid}`)) state.adjustments.push(touch({ id: `goal-${g.id}-${mid}`, kind: 'game', memberId: mid, delta: g.bonus, reason: `reto «${g.title}»`, ts: now(), day: dayKey() }));
+    state.log.unshift({ id: logId, ts: now(), type: 'goal', memberId: null, text: `¡Reto en familia conseguido: «${g.title}»!${g.bonus ? ` +${g.bonus} para cada uno` : ''}`, icon: g.icon });
+    done.push(g);
+  }
+  if (done.length) recompute(state);
+  return done;
+}
+
 // ---------- Estadísticas ----------
 export const memberStats = (m) => statsOf(state, m);
 export const weekPoints = (memberId) => weekPointsOf(state, memberId);
@@ -417,7 +465,10 @@ export function seedDemo(avatars) {
   touchMeta();
   const names = [['Mamá', 'adult'], ['Papá', 'adult'], ['Lucía', 'kid'], ['Leo', 'kid']];
   names.forEach(([n, role], i) => addMember({ name: n, avatar: avatars[i], role }));
+  addTask({ title: 'Ordenar el armario', icon: '👕', points: 20, freq: 'daily', mode: 'each', photo: true }); // ejemplo de misión con foto
   TASK_TEMPLATES.slice(0, 12).forEach((t, i) => addTask({ ...t, approval: i % 4 === 3 }));
   REWARD_TEMPLATES.forEach((r) => addReward(r));
+  addReward({ title: 'Bicicleta nueva', icon: '🚲', cost: 1000, big: true });
+  addGoal({ title: '10 misiones entre todos', icon: '🤝', kind: 'missions', target: 10, duration: 'd7', bonus: 20, prize: 'Noche de pizza' });
   commit();
 }

@@ -3,7 +3,7 @@
 // así dos móviles que suman puntos a la vez nunca se pisan.
 
 export const SCHEMA = 2;
-export const COLLECTIONS = ['members', 'tasks', 'rewards', 'completions', 'redemptions', 'adjustments'];
+export const COLLECTIONS = ['members', 'tasks', 'rewards', 'completions', 'redemptions', 'adjustments', 'goals'];
 const META_KEYS = ['familyName', 'pin', 'pinHash', 'pinSalt', 'settings', 'setup'];
 
 // ---------- Fechas ----------
@@ -65,6 +65,7 @@ export function emptyState() {
     completions: [],
     redemptions: [],
     adjustments: [],
+    goals: [],
     deleted: {},
     log: [],
   };
@@ -112,10 +113,14 @@ export function recompute(state) {
 }
 
 // ---------- Saneado: todo lo que entra (servidor, otro móvil, importación, disco) pasa por aquí ----------
-const LIMITS = { members: 30, tasks: 300, rewards: 200, completions: 50000, redemptions: 5000, adjustments: 50000 };
+const LIMITS = { members: 30, tasks: 300, rewards: 200, completions: 50000, redemptions: 5000, adjustments: 50000, goals: 200 };
+// Foto de prueba: JPEG pequeño, solo mientras la misión espera revisión
+const PHOTO_RE = /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/;
+const photoOf = (c) => (c.status === 'pending' && typeof c.photo === 'string' && c.photo.length <= 120000 && PHOTO_RE.test(c.photo) ? { photo: c.photo } : {});
 const AVATAR_KEYS = ['skin', 'hair', 'hairColor', 'eyes', 'mouth', 'accessory', 'bg'];
 const isId = (v) => typeof v === 'string' && /^[\w-]{1,100}$/.test(v);
 const ref = (v) => (isId(v) ? v : null);
+const idList = (v) => (Array.isArray(v) ? [...new Set(v.filter(isId))].slice(0, 30) : []); // vacía = todos
 const txt = (v, max, d = '') => (typeof v === 'string' ? v.slice(0, max) : d);
 const int = (v, min, max, d = 0) => (Number.isFinite(v) ? Math.min(max, Math.max(min, Math.trunc(v))) : d);
 const when = (v) => int(v, 0, Date.now() + 864e5); // como mucho un día en el futuro: nadie «bloquea» un dato para siempre
@@ -124,10 +129,17 @@ const ico = (v, d) => (typeof v === 'string' && v.length <= 16 && !/[\x00-\x7f]/
 const avatarOf = (a) => Object.fromEntries(AVATAR_KEYS.filter((k) => a && typeof a[k] === 'string').map((k) => [k, a[k].slice(0, 20)]));
 const CLEAN = {
   members: (m) => ({ id: m.id, name: txt(m.name, 30, '?'), avatar: avatarOf(m.avatar), role: m.role === 'adult' ? 'adult' : 'kid', pinHash: typeof m.pinHash === 'string' && /^[A-Za-z0-9+/=]{1,100}$/.test(m.pinHash) ? m.pinHash : '', pinSalt: txt(m.pinSalt, 64), points: int(m.points, 0, 1e7), badges: Array.isArray(m.badges) ? m.badges.filter(isId).slice(0, 50) : [], createdAt: when(m.createdAt), u: when(m.u) }),
-  tasks: (t) => ({ id: t.id, title: txt(t.title, 60, '?'), icon: ico(t.icon, '⭐'), points: int(t.points, 1, 1000, 10), freq: ['daily', 'weekly', 'once'].includes(t.freq) ? t.freq : 'daily', assignees: Array.isArray(t.assignees) ? t.assignees.filter(isId).slice(0, 30) : [], approval: !!t.approval, active: t.active !== false, createdAt: when(t.createdAt), u: when(t.u) }),
-  rewards: (r) => ({ id: r.id, title: txt(r.title, 60, '?'), icon: ico(r.icon, '🎁'), cost: int(r.cost, 1, 100000, 50), createdAt: when(r.createdAt), u: when(r.u) }),
-  completions: (c) => ({ id: c.id, taskId: ref(c.taskId), memberId: ref(c.memberId), ts: when(c.ts), day: dayOf(c.day), points: int(c.points, 0, 2000), bonus: !!c.bonus, status: ['pending', 'approved', 'rejected'].includes(c.status) ? c.status : 'pending', title: txt(c.title, 60, '?'), icon: ico(c.icon, '⭐'), u: when(c.u) }),
+  tasks: (t) => {
+    const assignees = idList(t.assignees);
+    // mode: 'first' = una vez por periodo, la hace el primero; 'each' = cada persona la suya.
+    // Los datos antiguos no lo tenían: "cualquiera" era siempre 'first' y elegir personas, 'each'.
+    const mode = t.mode === 'first' || t.mode === 'each' ? t.mode : assignees.length ? 'each' : 'first';
+    return { id: t.id, title: txt(t.title, 60, '?'), icon: ico(t.icon, '⭐'), points: int(t.points, 1, 1000, 10), freq: ['daily', 'weekly', 'once'].includes(t.freq) ? t.freq : 'daily', assignees, mode, approval: !!t.approval || !!t.photo, photo: !!t.photo, active: t.active !== false, createdAt: when(t.createdAt), u: when(t.u) };
+  },
+  rewards: (r) => ({ id: r.id, title: txt(r.title, 60, '?'), icon: ico(r.icon, '🎁'), cost: int(r.cost, 1, 100000, 50), assignees: idList(r.assignees), big: !!r.big, createdAt: when(r.createdAt), u: when(r.u) }),
+  completions: (c) => ({ id: c.id, taskId: ref(c.taskId), memberId: ref(c.memberId), ts: when(c.ts), day: dayOf(c.day), points: int(c.points, 0, 2000), bonus: !!c.bonus, status: ['pending', 'approved', 'rejected'].includes(c.status) ? c.status : 'pending', title: txt(c.title, 60, '?'), icon: ico(c.icon, '⭐'), u: when(c.u), ...photoOf(c) }),
   redemptions: (r) => ({ id: r.id, rewardId: ref(r.rewardId), memberId: ref(r.memberId), ts: when(r.ts), cost: int(r.cost, 0, 100000), title: txt(r.title, 60, '?'), icon: ico(r.icon, '🎁'), delivered: !!r.delivered, rejected: !!r.rejected, u: when(r.u) }),
+  goals: (g) => ({ id: g.id, title: txt(g.title, 60, '?'), icon: ico(g.icon, '🤝'), kind: ['missions', 'points', 'task'].includes(g.kind) ? g.kind : 'missions', target: int(g.target, 1, 100000, 10), taskId: ref(g.taskId), participants: idList(g.participants), start: dayOf(g.start), end: dayOf(g.end), bonus: int(g.bonus, 0, 1000, 0), prize: txt(g.prize, 80), createdAt: when(g.createdAt), u: when(g.u) }),
   adjustments: (a) => ({ id: a.id, ...(a.kind === 'game' ? { kind: 'game' } : {}), memberId: ref(a.memberId), delta: int(a.delta, -1e6, 1e6), reason: txt(a.reason, 80), ts: when(a.ts), ...(a.day ? { day: dayOf(a.day) } : {}), u: when(a.u) }),
 };
 const isEntity = (e) => !!e && typeof e === 'object' && isId(e.id);
@@ -184,11 +196,14 @@ export function merge(aIn, bIn) {
       // En un empate se decide por contenido: si no, cada móvil se quedaría con una versión distinta.
       const win = (e.u || 0) !== (cur.u || 0) ? ((e.u || 0) > (cur.u || 0) ? e : cur) : (JSON.stringify(e) > JSON.stringify(cur) ? e : cur);
       if (k === 'members') win.badges = [...new Set([...(cur.badges || []), ...(e.badges || [])])];
+      // La foto no viaja al archivo de GitHub: si una copia la perdió, se conserva la de la otra mientras siga pendiente
+      const other = win === e ? cur : e;
+      if (k === 'completions' && win.status === 'pending' && !win.photo && other.photo && other.status === 'pending') win.photo = other.photo;
       map.set(e.id, win);
     }
     out[k] = [...map.values()].filter((e) => !out.deleted[e.id]).map((e) => JSON.parse(JSON.stringify(e)));
   }
-  out.members.sort(byCreated); out.tasks.sort(byCreated); out.rewards.sort(byCreated);
+  out.members.sort(byCreated); out.tasks.sort(byCreated); out.rewards.sort(byCreated); out.goals.sort(byCreated);
   out.completions.sort((x, y) => x.ts - y.ts);
   out.adjustments.sort((x, y) => x.ts - y.ts);
   out.redemptions.sort((x, y) => y.ts - x.ts);
@@ -204,6 +219,15 @@ export function weekPointsOf(state, memberId, ws = weekStart()) {
   const done = state.completions.filter((c) => c.memberId === memberId && c.status === 'approved' && c.day >= ws).reduce((a, c) => a + c.points, 0);
   const adj = state.adjustments.filter((a) => a.memberId === memberId && a.day && a.day >= ws).reduce((t, a) => t + a.delta, 0);
   return Math.max(0, done + adj);
+}
+
+// Progreso de un reto en familia: misiones aprobadas (o sus puntos) de los participantes dentro de sus fechas.
+export function goalProgress(state, g) {
+  const who = g.participants.length ? g.participants : state.members.map((m) => m.id);
+  const inGoal = (c) => c.status === 'approved' && who.includes(c.memberId) && c.day >= g.start && c.day <= g.end && (g.kind !== 'task' || c.taskId === g.taskId);
+  const list = state.completions.filter(inGoal);
+  const progress = g.kind === 'points' ? list.reduce((a, c) => a + c.points, 0) : list.length;
+  return { progress, target: g.target, done: progress >= g.target, who };
 }
 
 // Resumen legible de la puntuación (se guarda también en el archivo del servidor)
