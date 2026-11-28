@@ -1,7 +1,7 @@
 // Estado de la app, persistencia local y acciones del juego. La lógica pura está en model.js.
 import { Capacitor } from '@capacitor/core';
 import { Preferences } from '@capacitor/preferences';
-import { emptyState, migrate, recompute, levelInfo, dayKey, addDays, weekStart, weekPointsOf, goalProgress, memberStats as statsOf } from './model.js';
+import { emptyState, migrate, recompute, levelInfo, dayKey, addDays, weekStart, weekPointsOf, goalProgress, archivedOnceBy, memberStats as statsOf } from './model.js';
 
 export { dayKey, addDays, weekStart, levelInfo, xpForLevel, BADGES } from './model.js';
 
@@ -113,6 +113,23 @@ export async function setMemberPin(memberId, pin) {
   updateMember(memberId, await hashPin(pin));
 }
 
+// Código de recuperación del PIN de admin: 12 caracteres al azar (60 bits) que se enseñan una sola vez
+// para apuntarlos fuera de la app. Solo se guarda su huella, igual que los PIN. Sin correo ni datos personales.
+const REC_ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 símbolos, sin I, O, 0 ni 1 para no confundirlos
+const normRec = (code) => String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+export const hasRecovery = () => !!state.recHash;
+export async function newRecovery() {
+  const code = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => REC_ALPHA[b & 31]).join('');
+  const { pinSalt, pinHash } = await hashPin(code);
+  Object.assign(state, { recSalt: pinSalt, recHash: pinHash });
+  touchMeta();
+  return code.match(/.{4}/g).join('-');
+}
+export async function checkRecovery(code) {
+  const c = normRec(code);
+  return !!state.recHash && c.length === 12 && (await pinDigest(c, state.recSalt)) === state.recHash;
+}
+
 function addLog(type, memberId, text, icon = '•') {
   state.log.unshift({ id: uid(), ts: now(), type, memberId, text, icon });
   if (state.log.length > 300) state.log.length = 300;
@@ -185,6 +202,12 @@ export function taskStatus(t, memberId) {
   const start = periodStart(t.freq);
   const once = t.mode === 'first'; // una sola vez por periodo: la primera persona que la hace la "gana"
   const c = state.completions.find((c) => c.taskId === t.id && c.status !== 'rejected' && c.day >= start && (once || c.memberId === memberId));
+  if (!c && t.freq === 'once') {
+    // Hecha hace tanto que ya está en el resumen del historial
+    const by = archivedOnceBy(state, t.id);
+    if (by.includes(memberId)) return { status: 'done' };
+    if (once && by.length) return { status: 'taken', by: by[0] };
+  }
   if (!c) return { status: 'todo' };
   if (c.memberId !== memberId) return { status: 'taken', by: c.memberId, completion: c };
   return { status: c.status === 'pending' ? 'pending' : 'done', completion: c };

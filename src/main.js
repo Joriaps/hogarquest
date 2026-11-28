@@ -655,6 +655,12 @@ function adminSettings() {
     </div>
     ${familyShareCard()}
     <div class="card">
+      <h3>🔑 Recuperar el PIN de admin</h3>
+      <p class="small muted">${S.hasRecovery() ? 'Ya hay un código de recuperación. Si lo habéis perdido, crea otro: el anterior dejará de valer.' : 'Todavía no hay código de recuperación. Sin él, si nadie recuerda el PIN de admin, no se puede cambiar.'}</p>
+      <button class="btn sm ghost block" data-a="newRecoveryCode">${S.hasRecovery() ? 'Crear un código nuevo' : 'Crear el código'}</button>
+    </div>
+    ${storageCard()}
+    <div class="card">
       <h3>💾 Copia de seguridad</h3>
       <p class="small muted">Exporta los datos para pasarlos a otro móvil o guardarlos.</p>
       <div class="row"><button class="btn sm ghost grow" data-a="exportData">Exportar</button><button class="btn sm ghost grow" data-a="importData">Importar</button></div>
@@ -662,6 +668,22 @@ function adminSettings() {
     <div class="card"><h3>📰 Historial</h3>${feedHTML(s.log.slice(0, 40))}</div>
     <div class="card"><h3>⚠️ Zona peligrosa</h3><p class="small muted">Pon los puntos de todos a cero o borra los datos de este móvil${Sync.enabled() ? ' (la familia sigue guardada en el servidor y en los demás móviles)' : ''}.</p>
       <div class="row wrap"><button class="btn sm ghost grow" data-a="resetPoints">Poner puntos a 0</button><button class="btn sm danger grow" data-a="resetAll">Borrar de este móvil</button></div></div>`;
+}
+
+// Cuánto ocupan los datos frente al límite de 5 MB de la sincronización. El servidor resume lo antiguo solo.
+const DATA_LIMIT = 5 * 1024 * 1024;
+function storageCard() {
+  const bytes = new TextEncoder().encode(JSON.stringify(st())).length;
+  const pct = Math.min(100, Math.round((bytes / DATA_LIMIT) * 100));
+  const size = bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1).replace('.', ',')} MB`;
+  const ar = st().archive;
+  const since = ar.before ? new Date(ar.before).toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+  return `<div class="card">
+      <h3>📦 Espacio de datos</h3>
+      <div class="bar ${pct >= 60 ? 'pink' : ''}" style="margin:10px 0 8px"><i style="width:${Math.max(2, pct)}%"></i></div>
+      <p class="small muted" style="margin:0">${size} de 5 MB. Cuando el historial crece, lo de hace más de 3 meses se resume solo: los puntos, niveles, rachas y logros no cambian.${since ? ` Historial resumido hasta el ${since}.` : ''}</p>
+      ${pct >= 60 ? '<p class="small" style="margin:8px 0 0;color:var(--red)">⚠️ Los datos se acercan al límite y no se han podido resumir. Avisa a quien mantiene la app.</p>' : ''}
+    </div>`;
 }
 
 function familyShareCard() {
@@ -832,11 +854,47 @@ function rewardEditor(id) {
 }
 
 // check: comprueba el PIN escrito (con espera tras varios fallos). Sin check, solo recoge 4 cifras para crear uno nuevo.
-function pinDialog({ title, subtitle, check = null, onOk }) {
+function pinDialog({ title, subtitle, check = null, onOk, extra = '' }) {
   draft = { kind: 'pin', buf: '', check, onOk };
   openModal(`<span class="big" style="font-size:52px">🔐</span><h3 style="font-size:22px">${title}</h3><p class="muted" style="margin:4px 0 0">${subtitle}</p>
     <div class="pinDots" id="pinDots">${'<i></i>'.repeat(4)}</div>
-    <div class="pinPad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button data-a="pin" data-v="${n}">${n}</button>`).join('')}<button data-a="close" style="font-size:16px">Salir</button><button data-a="pin" data-v="0">0</button><button data-a="pin" data-v="del">⌫</button></div>`, { dialog: true });
+    <div class="pinPad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button data-a="pin" data-v="${n}">${n}</button>`).join('')}<button data-a="close" style="font-size:16px">Salir</button><button data-a="pin" data-v="0">0</button><button data-a="pin" data-v="del">⌫</button></div>${extra}`, { dialog: true });
+}
+
+// Código de recuperación: se enseña una sola vez para apuntarlo fuera de la app.
+function showRecoveryCode(code, { intro = '', after = null } = {}) {
+  draft = { kind: 'recCode', after };
+  openModal(`<span class="big" style="font-size:52px">🔑</span><h3 style="font-size:22px">Código de recuperación</h3>
+    ${intro ? `<p class="muted small" style="margin:4px 0 0">${intro}</p>` : ''}
+    <div class="recCode">${esc(code)}</div>
+    <p class="small muted" style="margin:0">Sirve para poner un PIN de admin nuevo si se os olvida. Apuntadlo en papel o hacedle una foto y guardadlo fuera de la app. <b style="color:#fff">Solo se muestra ahora.</b></p>
+    <div class="btns"><button class="btn block mint" data-a="recSaved">Ya lo he guardado</button></div>`, { dialog: true });
+}
+// Las familias anteriores a esta función no tenían código: se crea la primera vez que un adulto entra al panel.
+async function ensureRecovery() {
+  if (S.hasRecovery() || !st().pinHash) return;
+  const code = await S.newRecovery();
+  S.commit();
+  showRecoveryCode(code, { intro: 'Vuestra familia aún no tenía código para recuperar el PIN de admin. Lo hemos creado ahora.' });
+}
+// Pide dos veces el PIN de admin nuevo; al terminar crea un código de recuperación nuevo (el usado ya no vale).
+function newAdminPinFlow(then) {
+  pinDialog({
+    title: 'PIN de admin nuevo',
+    subtitle: 'Elige 4 cifras para compartir entre los adultos',
+    onOk: (first) => pinDialog({
+      title: 'Repite el PIN',
+      subtitle: 'Escríbelo otra vez para comprobarlo',
+      onOk: async (second) => {
+        if (first !== second) { fail('Los PIN no coinciden'); return newAdminPinFlow(then); }
+        await S.setPin(first);
+        const code = await S.newRecovery();
+        S.commit();
+        toast('🔐', 'PIN de admin cambiado');
+        showRecoveryCode(code, { intro: 'El código que has usado ya no vale. Este es el nuevo:', after: then });
+      },
+    }),
+  });
 }
 
 // ---------- Celebraciones ----------
@@ -915,7 +973,7 @@ function loginAs(m, then) {
   if (!S.hasPin(m)) return newPinFlow(m.id, then, `Hola, ${esc(m.name)}: crea tu PIN`);
   pinDialog({ title: `Hola, ${esc(m.name)}`, subtitle: 'Tu PIN personal. Si lo olvidas, un adulto puede cambiarlo.', check: (buf) => S.checkMemberPin(m.id, buf), onOk: then });
 }
-const adminPinDialog = (onOk) => pinDialog({ title: 'Modo admin', subtitle: 'PIN de admin compartido', check: (buf) => S.checkPin(buf), onOk });
+const adminPinDialog = (onOk) => pinDialog({ title: 'Modo admin', subtitle: 'PIN de admin compartido', check: (buf) => S.checkPin(buf), onOk, extra: '<button class="linkBtn" data-a="forgotAdmin">¿Habéis olvidado el PIN de admin?</button>' });
 
 // ---------- Acciones ----------
 const actions = {
@@ -938,8 +996,11 @@ const actions = {
     if (!name) return fail('Escribe el nombre de la familia');
     if (!/^\d{4}$/.test(p1)) return fail('El PIN debe tener 4 números');
     if (p1 !== p2) return fail('Los PIN no coinciden');
-    S.state.familyName = name; await S.setPin(p1); S.commit();
+    S.state.familyName = name; await S.setPin(p1);
+    const code = await S.newRecovery();
+    S.commit();
     ui.setupStep = 2; go('setup');
+    showRecoveryCode(code);
   },
   setupMembers() {
     if (!st().members.length) return;
@@ -1061,7 +1122,7 @@ const actions = {
   rankMode(el) { ui.rankMode = el.dataset.v; fx.sfx('tap'); render(); },
   openAdmin() {
     fx.sfx('tap');
-    const open = (pinAdmin) => go('admin', { pinAdmin, adminTab: S.pendingList().length ? 'approve' : S.pendingRedemptions().length ? 'redeems' : 'tasks' });
+    const open = (pinAdmin) => { go('admin', { pinAdmin, adminTab: S.pendingList().length ? 'approve' : S.pendingRedemptions().length ? 'redeems' : 'tasks' }); ensureRecovery(); };
     if (adminDevice()) return open(false);
     if (adultHere()) return adminPinDialog(async () => { await Sync.setAdmin(true); toast('🛠️', 'Modo admin activado'); open(false); });
     if (!personal()) adminPinDialog(() => open(true)); // móvil compartido: el panel se cierra al salir de él
@@ -1283,6 +1344,46 @@ const actions = {
         setTimeout(() => dots.querySelectorAll('i').forEach((d) => d.classList.remove('on')), 350);
       }
     }
+  },
+
+  // Recuperar el PIN de admin con el código apuntado
+  forgotAdmin() {
+    const then = draft.onOk;
+    if (!S.hasRecovery()) {
+      draft = { kind: 'info' };
+      return openModal(`<span class="big" style="font-size:52px">🔑</span><h3 style="font-size:22px">Sin código de recuperación</h3>
+        <p class="muted small">Esta familia no tiene código. Si otro adulto tiene el modo admin activado en su móvil, puede poner un PIN nuevo en Panel → Ajustes.</p>
+        <div class="btns"><button class="btn block" data-a="close">Entendido</button></div>`, { dialog: true });
+    }
+    draft = { kind: 'recover', then };
+    openModal(`<span class="big" style="font-size:52px">🔑</span><h3 style="font-size:22px">Recuperar el PIN de admin</h3>
+      <p class="muted small" style="margin:4px 0 0">Escribe el código de recuperación que apuntasteis: 12 letras y números.</p>
+      <input class="inp recInput" id="recCode" maxlength="20" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX">
+      <div class="btns"><button class="btn block" data-a="checkRecovery">Comprobar</button><button class="btn block ghost" data-a="close">Cancelar</button></div>`, { dialog: true });
+    setTimeout(() => document.getElementById('recCode')?.focus(), 200);
+  },
+  async checkRecovery() {
+    if (draft.kind !== 'recover' || draft.checking) return;
+    const wait = pinWait();
+    if (wait) return fail(`Demasiados intentos. Espera ${wait} s`);
+    draft.checking = true;
+    const good = await S.checkRecovery(document.getElementById('recCode').value);
+    draft.checking = false;
+    pinTried(good);
+    if (!good) return fail('Ese código no es correcto');
+    const then = draft.then;
+    $modal.innerHTML = '';
+    newAdminPinFlow(then);
+  },
+  recSaved() {
+    const after = draft.after;
+    closeModal();
+    if (after) after();
+  },
+  async newRecoveryCode() {
+    const code = await S.newRecovery();
+    S.commit(); render();
+    showRecoveryCode(code, { intro: 'El código anterior ya no vale.' });
   },
 
   // miembros
@@ -1583,6 +1684,7 @@ document.addEventListener('pointerdown', () => fx.unlockAudio(), { once: true })
 document.addEventListener('scroll', (ev) => { if (ev.target.matches?.('.segWrap > .seg')) updateScrollHint(ev.target); }, true);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && modalOpen()) closeModal();
+  if (draft.kind === 'recover' && modalOpen() && e.key === 'Enter') { e.preventDefault(); actions.checkRecovery(); return; }
   if (draft.kind === 'pin' && modalOpen() && /^[0-9]$|^Backspace$/.test(e.key)) {
     const v = e.key === 'Backspace' ? 'del' : e.key;
     actions.pin({ dataset: { v } });

@@ -7,7 +7,7 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { merge, migrate, summary } from '../src/model.js';
+import { merge, migrate, summary, compact } from '../src/model.js';
 
 const PORT = +process.env.PORT || 8787;
 const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
@@ -17,6 +17,9 @@ const GH_BRANCH = process.env.GITHUB_BRANCH || 'main';
 const GH_API = (process.env.GITHUB_API || 'https://api.github.com').replace(/\/$/, '');
 const SAVE_DELAY = +process.env.SAVE_DELAY_MS || 8000;
 const MAX_BODY = 5 * 1024 * 1024;
+// Al pasar de COMPACT_AT, lo de hace más de KEEP_DAYS días se resume en totales (ver compact() en model.js).
+const COMPACT_AT = +process.env.COMPACT_AT_BYTES || 1024 * 1024;
+const KEEP_DAYS = +process.env.KEEP_DAYS || 90;
 const useGitHub = !!(GH_TOKEN && GH_REPO);
 
 const families = new Map(); // code -> { state, sha, timer, saving }
@@ -85,6 +88,17 @@ function fileContent(state) {
   // Las fotos de prueba no se guardan en GitHub (su historial las conservaría para siempre): viven en los móviles y en memoria
   const estado = { ...state, completions: state.completions.map(({ photo, ...c }) => c) };
   return JSON.stringify({ actualizado: new Date().toISOString(), familia: state.familyName, resumen: summary(state), estado }, null, 1);
+}
+
+// Devuelve true si ha resumido algo. Los puntos, niveles, rachas y logros quedan igual.
+function maybeCompact(code, fam) {
+  const before = JSON.stringify(fam.state);
+  if (Buffer.byteLength(before) < COMPACT_AT) return false;
+  fam.state = compact(fam.state, Date.now() - KEEP_DAYS * 864e5);
+  const after = JSON.stringify(fam.state);
+  if (after === before) return false;
+  log('historial resumido', code, `${Buffer.byteLength(before) >> 10} KB → ${Buffer.byteLength(after) >> 10} KB`);
+  return true;
 }
 
 // ---------- Almacenamiento ----------
@@ -200,6 +214,7 @@ const server = http.createServer(async (req, res) => {
         fam.state = merge(fam.state, body.state);
         changed = JSON.stringify(fam.state) !== before;
       }
+      if (maybeCompact(code, fam)) changed = true;
       if (changed) scheduleSave(code); // una consulta sin novedades no genera un commit en GitHub
       return send(res, 200, { state: fam.state });
     }

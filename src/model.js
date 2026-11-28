@@ -4,7 +4,9 @@
 
 export const SCHEMA = 2;
 export const COLLECTIONS = ['members', 'tasks', 'rewards', 'completions', 'redemptions', 'adjustments', 'goals'];
-const META_KEYS = ['familyName', 'pin', 'pinHash', 'pinSalt', 'settings', 'setup'];
+const META_KEYS = ['familyName', 'pin', 'pinHash', 'pinSalt', 'recHash', 'recSalt', 'settings', 'setup'];
+// Historial que se resume (archivo): todo lo anterior a archive.before se guarda como totales por persona.
+const HISTORY = ['completions', 'adjustments', 'redemptions'];
 
 // ---------- Fechas ----------
 const pad = (n) => String(n).padStart(2, '0');
@@ -57,6 +59,8 @@ export function emptyState() {
     pin: '', // solo datos antiguos: store.load() lo convierte a pinHash
     pinHash: '',
     pinSalt: '',
+    recHash: '', // código de recuperación del PIN de admin (solo su huella)
+    recSalt: '',
     settings: { sound: true, weeklyGoal: 400, goalReward: 'Noche de pizza en familia 🍕', gameBonus: true },
     metaU: 0,
     members: [],
@@ -68,39 +72,54 @@ export function emptyState() {
     goals: [],
     deleted: {},
     log: [],
+    archive: emptyArchive(),
   };
 }
+export const emptyArchive = () => ({ before: 0, u: 0, members: {}, months: {}, once: [] });
+const archiveOf = (state, id) => (state.archive && state.archive.members[id]) || null;
 
 // ---------- Valores derivados ----------
 export function memberStats(state, m) {
   const done = state.completions.filter((c) => c.memberId === m.id && c.status === 'approved');
+  const ar = archiveOf(state, m.id);
   return {
-    count: done.length,
+    count: done.length + (ar ? ar.count : 0),
     total: m.total || 0,
     level: levelInfo(m.total || 0).level,
     bestStreak: m.bestStreak || 0,
-    redeemed: state.redemptions.filter((r) => r.memberId === m.id && !r.rejected).length,
-    early: done.some((c) => new Date(c.ts).getHours() < 9),
-    weekend: done.some((c) => [0, 6].includes(new Date(c.ts).getDay())),
-    bonus: done.some((c) => c.bonus),
-    distinct: new Set(done.map((c) => c.taskId)).size,
+    redeemed: state.redemptions.filter((r) => r.memberId === m.id && !r.rejected).length + (ar ? ar.redeemed : 0),
+    early: (ar && ar.early) || done.some((c) => new Date(c.ts).getHours() < 9),
+    weekend: (ar && ar.weekend) || done.some((c) => [0, 6].includes(new Date(c.ts).getDay())),
+    bonus: (ar && ar.bonus) || done.some((c) => c.bonus),
+    distinct: new Set([...(ar ? ar.taskIds : []), ...done.map((c) => c.taskId)]).size,
   };
+}
+
+// Racha: sigue contando desde lo resumido (lastDay/run) con los días que quedan en el historial.
+function streakOf(days, ar) {
+  let best = ar ? ar.bestStreak : 0, run = ar ? ar.run : 0, prev = ar ? ar.lastDay : null;
+  for (const d of [...days].sort()) {
+    if (prev && d <= prev) continue;
+    run = prev && addDays(prev, 1) === d ? run + 1 : 1;
+    best = Math.max(best, run);
+    prev = d;
+  }
+  return { run, best, prev };
 }
 
 // Recalcula puntos, total, rachas y logros de cada miembro. Devuelve {memberId: [logros nuevos]}.
 export function recompute(state) {
   const fresh = {};
   for (const m of state.members) {
-    let earned = 0, adjPos = 0, adjAll = 0, spent = 0;
+    const ar = archiveOf(state, m.id);
+    let earned = ar ? ar.earned : 0, adjPos = ar ? ar.adjPos : 0, adjAll = ar ? ar.adjAll : 0, spent = ar ? ar.spent : 0;
     const days = new Set();
     for (const c of state.completions) if (c.memberId === m.id && c.status === 'approved') { earned += c.points; days.add(c.day); }
     for (const a of state.adjustments) if (a.memberId === m.id) { adjAll += a.delta; if (a.delta > 0) adjPos += a.delta; }
     for (const r of state.redemptions) if (r.memberId === m.id && !r.rejected) spent += r.cost; // un canje rechazado devuelve sus puntos
     m.total = earned + adjPos;
     m.points = Math.max(0, earned + adjAll - spent);
-    const sorted = [...days].sort();
-    let best = 0, run = 0, prev = null;
-    for (const d of sorted) { run = prev && addDays(prev, 1) === d ? run + 1 : 1; best = Math.max(best, run); prev = d; }
+    const { run, best, prev } = streakOf(days, ar);
     m.streak = run;
     m.bestStreak = best;
     m.lastDay = prev;
@@ -143,6 +162,35 @@ const CLEAN = {
   adjustments: (a) => ({ id: a.id, ...(a.kind === 'game' ? { kind: 'game' } : {}), memberId: ref(a.memberId), delta: int(a.delta, -1e6, 1e6), reason: txt(a.reason, 80), ts: when(a.ts), ...(a.day ? { day: dayOf(a.day) } : {}), u: when(a.u) }),
 };
 const isEntity = (e) => !!e && typeof e === 'object' && isId(e.id);
+const hash64 = (v) => (typeof v === 'string' && /^[A-Za-z0-9+/=]{1,100}$/.test(v) ? v : '');
+const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+function cleanArchive(raw) {
+  const a = obj(raw), out = emptyArchive();
+  out.before = when(a.before);
+  out.u = when(a.u);
+  for (const [id, m] of Object.entries(obj(a.members)).slice(0, 100)) {
+    if (!isId(id) || !m || typeof m !== 'object') continue;
+    out.members[id] = {
+      earned: int(m.earned, 0, 1e9), adjAll: int(m.adjAll, -1e9, 1e9), adjPos: int(m.adjPos, 0, 1e9), spent: int(m.spent, 0, 1e9),
+      count: int(m.count, 0, 1e7), redeemed: int(m.redeemed, 0, 1e7), bestStreak: int(m.bestStreak, 0, 1e5), run: int(m.run, 0, 1e5),
+      lastDay: m.lastDay ? dayOf(m.lastDay) : null, early: !!m.early, weekend: !!m.weekend, bonus: !!m.bonus,
+      taskIds: Array.isArray(m.taskIds) ? [...new Set(m.taskIds.filter(isId))].slice(0, 500) : [],
+    };
+  }
+  for (const [ym, row] of Object.entries(obj(a.months)).slice(-600)) {
+    if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+    out.months[ym] = {};
+    for (const [id, v] of Object.entries(obj(row)).slice(0, 100)) if (isId(id) && Array.isArray(v)) out.months[ym][id] = [int(v[0], 0, 1e7), int(v[1], 0, 1e9)];
+  }
+  out.once = Array.isArray(a.once) ? [...new Set(a.once.filter((x) => typeof x === 'string' && /^[\w-]{1,100}:[\w-]{1,100}$/.test(x)))].slice(0, 5000) : [];
+  return out;
+}
+// Lo anterior a archive.before ya está en el resumen: si llega de un móvil atrasado, se descarta para no contarlo dos veces.
+function dropArchived(s) {
+  const b = s.archive.before;
+  if (b) for (const k of HISTORY) s[k] = s[k].filter((e) => e.ts >= b);
+  return s;
+}
 function sanitize(raw) {
   const s = emptyState();
   const st = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
@@ -152,12 +200,15 @@ function sanitize(raw) {
   s.pinHash = typeof raw.pinHash === 'string' && /^[A-Za-z0-9+/=]{1,100}$/.test(raw.pinHash) ? raw.pinHash : '';
   s.pinSalt = txt(raw.pinSalt, 64);
   s.pin = !s.pinHash && typeof raw.pin === 'string' && /^\d{4}$/.test(raw.pin) ? raw.pin : '';
+  s.recHash = hash64(raw.recHash);
+  s.recSalt = s.recHash ? txt(raw.recSalt, 64) : '';
   s.settings = { sound: st.sound !== false, weeklyGoal: int(st.weeklyGoal, 10, 1e6, 400), goalReward: txt(st.goalReward, 80, s.settings.goalReward), gameBonus: st.gameBonus !== false };
   s.metaU = when(raw.metaU);
   for (const k of COLLECTIONS) s[k] = (Array.isArray(raw[k]) ? raw[k] : []).filter(isEntity).slice(-LIMITS[k]).map(CLEAN[k]);
   if (raw.deleted && typeof raw.deleted === 'object') for (const [id, t] of Object.entries(raw.deleted).slice(-100000)) if (isId(id) && Number.isFinite(t)) s.deleted[id] = when(t);
   s.log = (Array.isArray(raw.log) ? raw.log : []).filter(isEntity).slice(0, 300).map((l) => ({ id: l.id, ts: when(l.ts), type: txt(l.type, 20), memberId: ref(l.memberId), text: txt(l.text, 200), icon: ico(l.icon, '•') }));
-  return s;
+  s.archive = cleanArchive(raw.archive);
+  return dropArchived(s);
 }
 
 // Pasa datos antiguos (puntos guardados a mano) al esquema actual sin perder puntos.
@@ -210,9 +261,63 @@ export function merge(aIn, bIn) {
   const logs = new Map();
   [...a.log, ...b.log].forEach((l) => logs.set(l.id, l));
   out.log = [...logs.values()].sort((x, y) => y.ts - x.ts).slice(0, 300);
+  // Gana el resumen que llega más lejos (en empate, el más reciente y luego el contenido, igual en todos los móviles)
+  const arA = a.archive, arB = b.archive;
+  const arWin = arA.before !== arB.before ? (arA.before > arB.before ? arA : arB) : arA.u !== arB.u ? (arA.u > arB.u ? arA : arB) : JSON.stringify(arA) >= JSON.stringify(arB) ? arA : arB;
+  out.archive = JSON.parse(JSON.stringify(arWin));
+  dropArchived(out);
   recompute(out);
   return out;
 }
+
+// Resume en el archivo todo lo anterior a `before` (milisegundos) sin cambiar puntos, nivel, racha ni logros.
+// Solo lo llama el servidor. No toca nada que aún pueda cambiar: misiones pendientes, canjes sin entregar
+// ni retos que sigan abiertos.
+export function compact(stateIn, before) {
+  const s = migrate(stateIn);
+  const ar = s.archive;
+  const dayStart = (key) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d).getTime() - 864e5; }; // un día de margen por la zona horaria
+  for (const c of s.completions) if (c.status === 'pending') before = Math.min(before, c.ts);
+  for (const r of s.redemptions) if (!r.delivered && !r.rejected) before = Math.min(before, r.ts);
+  const cutDay = dayKey(new Date(before));
+  for (const g of s.goals) if (g.end >= cutDay) before = Math.min(before, dayStart(g.start));
+  const old = (e) => e.ts < before;
+  if (!(before > ar.before) || !HISTORY.some((k) => s[k].some(old))) return s; // nada que resumir: sin cambios
+  const M =(id) => (ar.members[id] ||= { earned: 0, adjAll: 0, adjPos: 0, spent: 0, count: 0, redeemed: 0, bestStreak: 0, run: 0, lastDay: null, early: false, weekend: false, bonus: false, taskIds: [] });
+  const month = (day, id) => ((ar.months[day.slice(0, 7)] ||= {})[id] ||= [0, 0]);
+  const days = {};
+  const onceTasks = new Set(s.tasks.filter((t) => t.freq === 'once').map((t) => t.id));
+  for (const c of s.completions.filter(old)) {
+    if (!c.memberId) continue;
+    if (onceTasks.has(c.taskId) && c.status !== 'rejected') ar.once.push(`${c.taskId}:${c.memberId}`);
+    if (c.status !== 'approved') continue;
+    const m = M(c.memberId), d = new Date(c.ts);
+    m.earned += c.points; m.count++;
+    m.early ||= d.getHours() < 9; m.weekend ||= [0, 6].includes(d.getDay()); m.bonus ||= c.bonus;
+    if (c.taskId && !m.taskIds.includes(c.taskId)) m.taskIds.push(c.taskId);
+    (days[c.memberId] ||= new Set()).add(c.day);
+    const mo = month(c.day, c.memberId); mo[0]++; mo[1] += c.points;
+  }
+  for (const [id, set] of Object.entries(days)) {
+    const m = M(id), { run, best, prev } = streakOf(set, m);
+    Object.assign(m, { run, bestStreak: best, lastDay: prev });
+  }
+  for (const a of s.adjustments.filter(old)) {
+    if (!a.memberId) continue;
+    const m = M(a.memberId);
+    m.adjAll += a.delta;
+    if (a.delta > 0) { m.adjPos += a.delta; month(a.day || dayKey(new Date(a.ts)), a.memberId)[1] += a.delta; }
+  }
+  for (const r of s.redemptions.filter(old)) if (r.memberId && !r.rejected) { const m = M(r.memberId); m.spent += r.cost; m.redeemed++; }
+  ar.once = [...new Set(ar.once)];
+  ar.before = before;
+  ar.u = Date.now();
+  dropArchived(s);
+  recompute(s);
+  return s;
+}
+// Quién hizo ya una tarea de «una vez» que quedó en el resumen
+export const archivedOnceBy = (state, taskId) => state.archive.once.filter((x) => x.startsWith(taskId + ':')).map((x) => x.slice(taskId.length + 1));
 
 // Puntos de la semana: misiones aprobadas más bonus y ajustes con fecha (los reinicios no llevan fecha).
 export function weekPointsOf(state, memberId, ws = weekStart()) {
