@@ -669,8 +669,8 @@ function adminSettings() {
       <div class="row"><button class="btn sm ghost grow" data-a="exportData">Exportar</button><button class="btn sm ghost grow" data-a="importData">Importar</button></div>
     </div>
     <div class="card"><h3>📰 Historial</h3>${feedHTML(s.log.slice(0, 40))}</div>
-    <div class="card"><h3>⚠️ Zona peligrosa</h3><p class="small muted">Reinicia los puntos o empieza una temporada nueva para toda la familia, o borra los datos de este móvil${Sync.enabled() ? ' (la familia sigue guardada en el servidor y en los demás móviles)' : ''}.</p>
-      <div class="row wrap"><button class="btn sm ghost grow" data-a="resetMenu">Reiniciar…</button><button class="btn sm danger grow" data-a="resetAll">Borrar de este móvil</button></div></div>`;
+    <div class="card"><h3>⚠️ Zona peligrosa</h3><p class="small muted">Pon a 0 los puntos o todo menos la familia, o borra los datos de este móvil${Sync.enabled() ? ' (la familia sigue guardada en el servidor y en los demás móviles)' : ''}.</p>
+      <div class="row wrap"><button class="btn sm ghost grow" data-a="resetMenu">Poner a 0…</button><button class="btn sm danger grow" data-a="resetAll">Borrar de este móvil</button></div></div>`;
 }
 
 // Cuánto ocupan los datos frente al límite de 5 MB de la sincronización. El servidor resume lo antiguo solo.
@@ -681,11 +681,11 @@ function storageCard() {
   const size = bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1).replace('.', ',')} MB`;
   const ar = st().archive;
   const fmt = (t) => new Date(t).toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' });
-  const since = ar.before > ar.season ? fmt(ar.before) : ''; // un corte igual a la temporada no es un resumen
+  const since = ar.before > ar.season ? fmt(ar.before) : ''; // el corte de «todo a 0» no es un resumen
   return `<div class="card">
       <h3>📦 Espacio de datos</h3>
       <div class="bar ${pct >= 60 ? 'pink' : ''}" style="margin:10px 0 8px"><i style="width:${Math.max(2, pct)}%"></i></div>
-      <p class="small muted" style="margin:0">${size} de 5 MB. Cuando el historial crece, lo de hace más de 3 meses se resume solo: los puntos, niveles, rachas y logros no cambian.${ar.season ? ` Temporada actual desde el ${fmt(ar.season)}.` : ''}${since ? ` Historial resumido hasta el ${since}.` : ''}</p>
+      <p class="small muted" style="margin:0">${size} de 5 MB. Cuando el historial crece, lo de hace más de 3 meses se resume solo: los puntos, niveles, rachas y logros no cambian.${ar.season ? ` Puesto todo a 0 el ${fmt(ar.season)}.` : ''}${since ? ` Historial resumido hasta el ${since}.` : ''}</p>
       ${pct >= 60 ? '<p class="small" style="margin:8px 0 0;color:var(--red)">⚠️ Los datos se acercan al límite y no se han podido resumir. Avisa a quien mantiene la app.</p>' : ''}
     </div>`;
 }
@@ -1650,21 +1650,21 @@ const actions = {
       S.replaceState(obj); closeModal(); goHome(); toast('✅', 'Datos importados');
     } catch { fail('Ese texto no es una copia válida de HogarQuest'); }
   },
-  // Reiniciar: solo el saldo, o una temporada nueva con todo a cero menos la familia
+  // Poner a 0: solo el saldo, o todo menos la familia
   resetMenu() {
     draft = { kind: 'reset' };
-    openModal(`${sheetHead('Reiniciar')}
+    openModal(`${sheetHead('Poner a 0')}
       <div class="resetOpt">
         <h3>🔄 Solo los puntos</h3>
         <p class="small muted">El saldo de todos vuelve a 0. Se mantienen niveles, logros, rachas, historial, tareas y premios.</p>
-        <button class="btn sm ghost block" data-a="resetPoints">Poner puntos a 0</button>
+        <button class="btn sm ghost block" data-a="resetPoints">Poner los puntos a 0</button>
       </div>
       <div class="resetOpt">
-        <h3>🏁 Temporada nueva</h3>
-        <p class="small muted">Puntos, niveles, logros, rachas, canjes, retos conseguidos e historial vuelven a cero para toda la familia.</p>
-        <p class="small muted">Se mantiene la familia: personas, avatares, PIN, código de familia, PIN de admin y ajustes.</p>
-        <label class="switch"><span>🗑️ Borrar también las tareas, los premios y los retos</span><input type="checkbox" id="wipeCatalog"><span class="tg"></span></label>
-        <button class="btn sm danger block" data-a="newSeason">Empezar temporada nueva</button>
+        <h3>🗑️ Todo menos la familia</h3>
+        <p class="small muted">Puntos, niveles, logros, rachas, canjes, retos conseguidos e historial vuelven a 0 para toda la familia.</p>
+        <p class="small muted">Se mantienen las personas, sus avatares y PIN, el código de familia, el PIN de admin y los ajustes.</p>
+        <label class="switch"><span>Borrar también las tareas, los premios y los retos</span><input type="checkbox" id="wipeCatalog"><span class="tg"></span></label>
+        <button class="btn sm danger block" data-a="newSeason">Borrar todo menos la familia</button>
       </div>`);
   },
   resetPoints() {
@@ -1676,18 +1676,17 @@ const actions = {
   newSeason() {
     const wipeCatalog = !!document.getElementById('wipeCatalog')?.checked;
     confirmDialog({
-      icon: '🏁',
-      title: '¿Empezar una temporada nueva?',
-      text: `Se borran para todos los móviles los puntos, niveles, logros, rachas, canjes e historial${wipeCatalog ? ', y también las tareas, los premios y los retos' : ''}. No se puede deshacer.`,
-      ok: 'Sí, empezar de cero',
+      icon: '🗑️',
+      title: '¿Borrar todo menos la familia?',
+      text: `Se borran en todos los móviles los puntos, niveles, logros, rachas, canjes e historial${wipeCatalog ? ', y también las tareas, los premios y los retos' : ''}. No se puede deshacer.`,
+      ok: 'Sí, borrar',
       danger: true,
     }).then((yes) => {
       if (!yes) return;
       S.newSeason({ wipeCatalog }); S.commit();
-      ui.myLevel = null;
       render();
-      fx.sfx('levelup'); fx.confetti({ count: 120, emoji: ['🏁', '⭐'] });
-      toast('🏁', '¡Temporada nueva! Todos empiezan desde cero', 3500);
+      fx.sfx('complete');
+      toast('🗑️', 'Todo a 0. La familia se mantiene', 3500);
     });
   },
   resetAll() {
@@ -1841,7 +1840,7 @@ function sky() {
       }
       // Lo que hacen los demás (a los peques no les avisamos de tareas pendientes de otros)
       // Retos en familia conseguidos en otro móvil (o que este detecta ahora): se celebran en todos
-      if (newLogs.some((l) => l.type === 'season')) { fx.sfx('levelup'); fx.confetti({ count: 120, emoji: ['🏁', '⭐'] }); toast('🏁', '<b>¡Temporada nueva!</b><br>Todos empiezan desde cero', 4000); }
+      if (newLogs.some((l) => l.type === 'season')) toast('🗑️', '<b>Un adulto lo ha puesto todo a 0</b><br>La familia se mantiene', 4000);
       celebrateGoals(newLogs.filter((l) => l.type === 'goal').map((l) => S.goal(l.id.replace('log-goal-', ''))).filter(Boolean));
       const lateGoals = S.checkFamilyGoals();
       if (lateGoals.length) { S.commit(); if (canRepaint()) render(); else ui.pendingRender = true; celebrateGoals(lateGoals); }

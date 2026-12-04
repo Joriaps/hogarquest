@@ -345,7 +345,7 @@ export function adjustPoints(memberId, delta, reason) {
   addLog('adjust', memberId, `${delta > 0 ? '+' : ''}${delta} para ${m.name}${reason ? ': ' + reason : ''}`, delta > 0 ? '🎉' : '⚖️');
   return { ...res, delta };
 }
-// Temporada nueva: puntos, niveles, logros, rachas, canjes, retos e historial a cero. La familia se queda:
+// «Todo menos la familia»: puntos, niveles, logros, rachas, canjes, retos e historial a cero. La familia se queda:
 // personas, avatares, PIN, código y ajustes. Se hace con el corte del historial (archive.before = ahora), que gana
 // en todos los móviles al sincronizar: así un móvil con la copia antigua no devuelve lo borrado.
 export function newSeason({ wipeCatalog = false } = {}) {
@@ -357,7 +357,7 @@ export function newSeason({ wipeCatalog = false } = {}) {
   state.log = [];
   if (wipeCatalog) for (const k of ['tasks', 'rewards', 'goals']) [...state[k]].forEach((x) => remove(k, x.id));
   recompute(state);
-  addLog('season', null, wipeCatalog ? 'Empieza una temporada nueva desde cero' : 'Empieza una temporada nueva', '🏁');
+  addLog('season', null, wipeCatalog ? 'Se puso todo a 0, también tareas y premios' : 'Se puso todo a 0 menos la familia', '🗑️');
 }
 export const seasonStart = () => state.archive.season || 0;
 
