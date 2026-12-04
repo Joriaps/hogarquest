@@ -29,6 +29,18 @@ export const TASK_TEMPLATES = [
   { title: 'Regar las plantas', icon: '🪴', points: 10, freq: 'weekly' },
   { title: 'Ayudar a cocinar', icon: '👩‍🍳', points: 20, freq: 'weekly' },
   { title: 'Ir a la compra', icon: '🛒', points: 25, freq: 'weekly' },
+  { title: 'Cocinar', icon: '🍳', points: 25, freq: 'daily' },
+  { title: 'Estudiar', icon: '📖', points: 20, freq: 'daily', mode: 'each' },
+  { title: 'Leer 20 minutos', icon: '📚', points: 10, freq: 'daily', mode: 'each' },
+  { title: 'Preparar la mochila', icon: '🎒', points: 5, freq: 'daily', mode: 'each' },
+  { title: 'Limpiar la cocina', icon: '🧼', points: 20, freq: 'daily' },
+  { title: 'Tender la ropa', icon: '🧺', points: 15, freq: 'daily' },
+  { title: 'Pasear al perro', icon: '🐶', points: 15, freq: 'daily' },
+  { title: 'Quitar el polvo', icon: '🪣', points: 20, freq: 'weekly' },
+  { title: 'Fregar el suelo', icon: '🧹', points: 30, freq: 'weekly' },
+  { title: 'Cambiar las sábanas', icon: '🛏️', points: 20, freq: 'weekly', mode: 'each' },
+  { title: 'Limpiar las ventanas', icon: '🪟', points: 30, freq: 'weekly' },
+  { title: 'Lavar el coche', icon: '🚗', points: 40, freq: 'weekly' },
 ];
 
 export const REWARD_TEMPLATES = [
@@ -40,7 +52,29 @@ export const REWARD_TEMPLATES = [
   { title: 'Paga extra', icon: '💶', cost: 120 },
   { title: 'Día libre de tareas', icon: '🏖️', cost: 200 },
   { title: 'Excursión especial', icon: '🏞️', cost: 300 },
+  // A partir de aquí no se marcan solas al crear la familia
+  { title: 'Comodín: librarse de una tarea', icon: '🎟️', cost: 60 },
+  { title: 'Elegir la música del coche', icon: '🎵', cost: 30 },
+  { title: '15 min más de videojuegos', icon: '🎮', cost: 40 },
+  { title: 'Un capricho del súper', icon: '🍫', cost: 40 },
+  { title: 'Desayuno especial', icon: '🧁', cost: 90 },
+  { title: 'Noche de juegos de mesa', icon: '🧩', cost: 100 },
+  { title: 'Invitar a un amigo a casa', icon: '🛝', cost: 120 },
+  { title: 'Elegir el plan del finde', icon: '🎢', cost: 150 },
+  { title: 'Siesta sin interrupciones', icon: '💤', cost: 80, who: 'adults' },
+  { title: 'Que otro cocine esta noche', icon: '👩‍🍳', cost: 100, who: 'adults' },
+  { title: 'Tarde libre para mí', icon: '🧘', cost: 200, who: 'adults' },
+  { title: 'Cena fuera', icon: '🍽️', cost: 300, who: 'adults' },
+  { title: 'Videojuego nuevo', icon: '🎮', cost: 600, big: true },
+  { title: 'Bicicleta nueva', icon: '🚲', cost: 1000, big: true },
+  { title: 'Día en el parque de atracciones', icon: '🎡', cost: 1200, big: true },
 ];
+export const BASE_REWARDS = 8; // las primeras, marcadas por defecto al crear la familia
+// Las plantillas «para adultos» se asignan a los adultos que haya al añadirlas
+export function rewardFromTemplate(t) {
+  const { who, ...r } = t;
+  return { ...r, assignees: who === 'adults' ? state.members.filter((m) => m.role === 'adult').map((m) => m.id) : [] };
+}
 
 export const TASK_ICONS = ['🛏️', '🍽️', '🧽', '🫧', '🗑️', '🧸', '📚', '🐶', '🐱', '🪥', '🧹', '👕', '🧺', '🚽', '🪴', '👩‍🍳', '🛒', '🚗', '🧼', '🪟', '🍳', '🥗', '🧦', '👟', '🎒', '🐟', '🌳', '♻️', '📦', '🛁', '🧴', '🪣', '🎹', '⚽', '📖', '💤', '🦷', '🧃', '🍎', '⭐'];
 export const REWARD_ICONS = ['📱', '🍦', '🌙', '🍕', '🎬', '💶', '🏖️', '🏞️', '🎮', '🍫', '🧁', '🎁', '🚲', '🏊', '🎨', '🧩', '🎢', '🛝', '📺', '🍿', '🎟️', '🦄', '🏆', '👑'];
@@ -490,7 +524,7 @@ export function seedDemo(avatars) {
   names.forEach(([n, role], i) => addMember({ name: n, avatar: avatars[i], role }));
   addTask({ title: 'Ordenar el armario', icon: '👕', points: 20, freq: 'daily', mode: 'each', photo: true }); // ejemplo de misión con foto
   TASK_TEMPLATES.slice(0, 12).forEach((t, i) => addTask({ ...t, approval: i % 4 === 3 }));
-  REWARD_TEMPLATES.forEach((r) => addReward(r));
+  REWARD_TEMPLATES.slice(0, BASE_REWARDS).forEach((r) => addReward(r));
   addReward({ title: 'Bicicleta nueva', icon: '🚲', cost: 1000, big: true });
   addGoal({ title: '10 misiones entre todos', icon: '🤝', kind: 'missions', target: 10, duration: 'd7', bonus: 20, prize: 'Noche de pizza' });
   commit();

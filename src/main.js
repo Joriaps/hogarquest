@@ -198,7 +198,7 @@ function viewSetup() {
     <h2>Tareas</h2>
     <div class="tplList" id="tplTasks">${S.TASK_TEMPLATES.map((t, i) => `<label><input type="checkbox" value="${i}" ${i < 10 ? 'checked' : ''}><span class="e">${t.icon}</span><span class="grow">${esc(t.title)}<br><span class="small muted">${S.FREQ_LABEL[t.freq]} · ${t.points} pts</span></span></label>`).join('')}</div>
     <h2>Premios</h2>
-    <div class="tplList" id="tplRewards">${S.REWARD_TEMPLATES.map((r, i) => `<label><input type="checkbox" value="${i}" checked><span class="e">${r.icon}</span><span class="grow">${esc(r.title)}<br><span class="small muted">${r.cost} pts</span></span></label>`).join('')}</div>
+    <div class="tplList" id="tplRewards">${S.REWARD_TEMPLATES.map((r, i) => rewardTplRow(r, i, i < S.BASE_REWARDS)).join('')}</div>
     <div class="row" style="margin-top:20px"><button class="btn ghost" data-a="setupBack">Atrás</button><button class="btn mint grow" data-a="setupFinish">¡Listo! 🎉</button></div>
   </div>`;
 }
@@ -620,9 +620,12 @@ function goalKindChanged() {
   document.getElementById('gStepUp').dataset.d = step;
 }
 
+// Fila de plantilla de premio: para quién es y si es un gran premio
+const rewardTplRow = (r, i, checked = false) => `<label><input type="checkbox" value="${i}" ${checked ? 'checked' : ''}><span class="e">${r.icon}</span><span class="grow">${esc(r.title)}<br><span class="small muted">${r.cost} pts · ${r.who === 'adults' ? 'para los adultos' : 'para todos'}${r.big ? ' · 🏆 gran premio' : ''}</span></span></label>`;
+
 function adminRewards() {
   const rs = st().rewards;
-  return `<button class="btn sm block" data-a="newReward" style="margin-bottom:12px">➕ Nuevo premio</button>
+  return `<div class="row" style="margin-bottom:12px"><button class="btn sm grow" data-a="newReward">➕ Nuevo premio</button><button class="btn sm ghost grow" data-a="rewardTemplates">📚 Plantillas</button></div>
     ${rs.length ? `<div class="list stagger">${rs.map((r) => `<div class="adminItem"><span class="ic">${r.icon}</span><div class="grow"><b>${r.big ? '🏆 ' : ''}${esc(r.title)}</b><div class="small muted">⭐ ${r.cost} · ${esc(whoText(r))}${r.big ? ' · gran premio' : ''}</div></div><button class="iconBtn" data-a="editReward" data-id="${r.id}" aria-label="Editar">✏️</button></div>`).join('')}</div>`
       : `<div class="empty"><span class="big">🎁</span>Sin premios todavía.</div>`}`;
 }
@@ -1009,7 +1012,7 @@ const actions = {
   },
   setupFinish() {
     document.querySelectorAll('#tplTasks input:checked').forEach((i) => S.addTask(S.TASK_TEMPLATES[+i.value]));
-    document.querySelectorAll('#tplRewards input:checked').forEach((i) => S.addReward(S.REWARD_TEMPLATES[+i.value]));
+    document.querySelectorAll('#tplRewards input:checked').forEach((i) => S.addReward(S.rewardFromTemplate(S.REWARD_TEMPLATES[+i.value])));
     S.state.setup = true; S.touchMeta(); S.commit();
     fx.sfx('levelup'); fx.confetti({ count: 200, emoji: ['🏡', '⭐'] });
     Sync.setMe('').then(goHome); // el móvil que crea la familia elige también quién es
@@ -1495,6 +1498,20 @@ const actions = {
     sel.forEach((i) => S.addTask(S.TASK_TEMPLATES[+i.value]));
     S.commit(); closeModal(); render();
     if (sel.length) { fx.sfx('complete'); toast('📋', `${sel.length} tarea(s) añadidas`); }
+  },
+  rewardTemplates() {
+    const have = new Set(st().rewards.map((r) => r.title));
+    const avail = S.REWARD_TEMPLATES.map((r, i) => ({ r, i })).filter(({ r }) => !have.has(r.title));
+    draft = { kind: 'tpl' };
+    openModal(`${sheetHead('Premios desde plantillas')}
+      ${avail.length ? `<p class="small muted" style="margin-top:0">Después puedes cambiar el precio o para quién es cada uno.</p><div class="tplList" id="tplAddR">${avail.map(({ r, i }) => rewardTplRow(r, i)).join('')}</div>
+      <button class="btn block mint" data-a="addRewardTemplates">Añadir seleccionados</button>` : '<div class="empty">Ya tienes todas las plantillas 👌</div>'}`);
+  },
+  addRewardTemplates() {
+    const sel = [...document.querySelectorAll('#tplAddR input:checked')];
+    sel.forEach((i) => S.addReward(S.rewardFromTemplate(S.REWARD_TEMPLATES[+i.value])));
+    S.commit(); closeModal(); render();
+    if (sel.length) { fx.sfx('complete'); toast('🎁', `${sel.length} premio(s) añadidos`); }
   },
   approve(el) {
     const c = S.state.completions.find((x) => x.id === el.dataset.id);
