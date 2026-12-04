@@ -669,8 +669,8 @@ function adminSettings() {
       <div class="row"><button class="btn sm ghost grow" data-a="exportData">Exportar</button><button class="btn sm ghost grow" data-a="importData">Importar</button></div>
     </div>
     <div class="card"><h3>📰 Historial</h3>${feedHTML(s.log.slice(0, 40))}</div>
-    <div class="card"><h3>⚠️ Zona peligrosa</h3><p class="small muted">Pon los puntos de todos a cero o borra los datos de este móvil${Sync.enabled() ? ' (la familia sigue guardada en el servidor y en los demás móviles)' : ''}.</p>
-      <div class="row wrap"><button class="btn sm ghost grow" data-a="resetPoints">Poner puntos a 0</button><button class="btn sm danger grow" data-a="resetAll">Borrar de este móvil</button></div></div>`;
+    <div class="card"><h3>⚠️ Zona peligrosa</h3><p class="small muted">Reinicia los puntos o empieza una temporada nueva para toda la familia, o borra los datos de este móvil${Sync.enabled() ? ' (la familia sigue guardada en el servidor y en los demás móviles)' : ''}.</p>
+      <div class="row wrap"><button class="btn sm ghost grow" data-a="resetMenu">Reiniciar…</button><button class="btn sm danger grow" data-a="resetAll">Borrar de este móvil</button></div></div>`;
 }
 
 // Cuánto ocupan los datos frente al límite de 5 MB de la sincronización. El servidor resume lo antiguo solo.
@@ -680,11 +680,12 @@ function storageCard() {
   const pct = Math.min(100, Math.round((bytes / DATA_LIMIT) * 100));
   const size = bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1).replace('.', ',')} MB`;
   const ar = st().archive;
-  const since = ar.before ? new Date(ar.before).toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+  const fmt = (t) => new Date(t).toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' });
+  const since = ar.before > ar.season ? fmt(ar.before) : ''; // un corte igual a la temporada no es un resumen
   return `<div class="card">
       <h3>📦 Espacio de datos</h3>
       <div class="bar ${pct >= 60 ? 'pink' : ''}" style="margin:10px 0 8px"><i style="width:${Math.max(2, pct)}%"></i></div>
-      <p class="small muted" style="margin:0">${size} de 5 MB. Cuando el historial crece, lo de hace más de 3 meses se resume solo: los puntos, niveles, rachas y logros no cambian.${since ? ` Historial resumido hasta el ${since}.` : ''}</p>
+      <p class="small muted" style="margin:0">${size} de 5 MB. Cuando el historial crece, lo de hace más de 3 meses se resume solo: los puntos, niveles, rachas y logros no cambian.${ar.season ? ` Temporada actual desde el ${fmt(ar.season)}.` : ''}${since ? ` Historial resumido hasta el ${since}.` : ''}</p>
       ${pct >= 60 ? '<p class="small" style="margin:8px 0 0;color:var(--red)">⚠️ Los datos se acercan al límite y no se han podido resumir. Avisa a quien mantiene la app.</p>' : ''}
     </div>`;
 }
@@ -1649,10 +1650,44 @@ const actions = {
       S.replaceState(obj); closeModal(); goHome(); toast('✅', 'Datos importados');
     } catch { fail('Ese texto no es una copia válida de HogarQuest'); }
   },
+  // Reiniciar: solo el saldo, o una temporada nueva con todo a cero menos la familia
+  resetMenu() {
+    draft = { kind: 'reset' };
+    openModal(`${sheetHead('Reiniciar')}
+      <div class="resetOpt">
+        <h3>🔄 Solo los puntos</h3>
+        <p class="small muted">El saldo de todos vuelve a 0. Se mantienen niveles, logros, rachas, historial, tareas y premios.</p>
+        <button class="btn sm ghost block" data-a="resetPoints">Poner puntos a 0</button>
+      </div>
+      <div class="resetOpt">
+        <h3>🏁 Temporada nueva</h3>
+        <p class="small muted">Puntos, niveles, logros, rachas, canjes, retos conseguidos e historial vuelven a cero para toda la familia.</p>
+        <p class="small muted">Se mantiene la familia: personas, avatares, PIN, código de familia, PIN de admin y ajustes.</p>
+        <label class="switch"><span>🗑️ Borrar también las tareas, los premios y los retos</span><input type="checkbox" id="wipeCatalog"><span class="tg"></span></label>
+        <button class="btn sm danger block" data-a="newSeason">Empezar temporada nueva</button>
+      </div>`);
+  },
   resetPoints() {
     confirmDialog({ icon: '🔄', title: '¿Poner todos los puntos a 0?', text: 'Se mantienen miembros, tareas, premios, niveles y logros.', ok: 'Sí, a cero', danger: true }).then((yes) => {
       if (!yes) return;
       S.resetPoints(); S.commit(); render(); toast('🔄', 'Puntos reiniciados');
+    });
+  },
+  newSeason() {
+    const wipeCatalog = !!document.getElementById('wipeCatalog')?.checked;
+    confirmDialog({
+      icon: '🏁',
+      title: '¿Empezar una temporada nueva?',
+      text: `Se borran para todos los móviles los puntos, niveles, logros, rachas, canjes e historial${wipeCatalog ? ', y también las tareas, los premios y los retos' : ''}. No se puede deshacer.`,
+      ok: 'Sí, empezar de cero',
+      danger: true,
+    }).then((yes) => {
+      if (!yes) return;
+      S.newSeason({ wipeCatalog }); S.commit();
+      ui.myLevel = null;
+      render();
+      fx.sfx('levelup'); fx.confetti({ count: 120, emoji: ['🏁', '⭐'] });
+      toast('🏁', '¡Temporada nueva! Todos empiezan desde cero', 3500);
     });
   },
   resetAll() {
@@ -1806,10 +1841,11 @@ function sky() {
       }
       // Lo que hacen los demás (a los peques no les avisamos de tareas pendientes de otros)
       // Retos en familia conseguidos en otro móvil (o que este detecta ahora): se celebran en todos
+      if (newLogs.some((l) => l.type === 'season')) { fx.sfx('levelup'); fx.confetti({ count: 120, emoji: ['🏁', '⭐'] }); toast('🏁', '<b>¡Temporada nueva!</b><br>Todos empiezan desde cero', 4000); }
       celebrateGoals(newLogs.filter((l) => l.type === 'goal').map((l) => S.goal(l.id.replace('log-goal-', ''))).filter(Boolean));
       const lateGoals = S.checkFamilyGoals();
       if (lateGoals.length) { S.commit(); if (canRepaint()) render(); else ui.pendingRender = true; celebrateGoals(lateGoals); }
-      newLogs.filter((l) => l.type !== 'goal').filter((l) => !me || l.memberId !== me.id).filter((l) => !(me && me.role !== 'adult' && l.type === 'pending')).slice(0, 3).reverse()
+      newLogs.filter((l) => l.type !== 'goal' && l.type !== 'season').filter((l) => !me || l.memberId !== me.id).filter((l) => !(me && me.role !== 'adult' && l.type === 'pending')).slice(0, 3).reverse()
         .forEach((l, i) => setTimeout(() => { fx.sfx(l.type === 'pending' ? 'pending' : 'coin'); toast(l.icon, esc(l.text)); }, 300 + i * 1300));
     },
     status() {

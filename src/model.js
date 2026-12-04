@@ -75,7 +75,8 @@ export function emptyState() {
     archive: emptyArchive(),
   };
 }
-export const emptyArchive = () => ({ before: 0, u: 0, members: {}, months: {}, once: [] });
+// season: hora de la última «temporada nueva» (reinicio de todo salvo la familia); 0 si nunca se reinició.
+export const emptyArchive = () => ({ before: 0, u: 0, season: 0, members: {}, months: {}, once: [] });
 const archiveOf = (state, id) => (state.archive && state.archive.members[id]) || null;
 
 // ---------- Valores derivados ----------
@@ -123,10 +124,13 @@ export function recompute(state) {
     m.streak = run;
     m.bestStreak = best;
     m.lastDay = prev;
-    if (!Array.isArray(m.badges)) m.badges = [];
+    // Los logros se derivan del historial (y del resumen), como los puntos: así una temporada nueva los pone a cero en todos los móviles.
+    const prevBadges = Array.isArray(m.badges) ? m.badges : [];
     const s = memberStats(state, m);
-    const nb = BADGES.filter((b) => !m.badges.includes(b.id) && b.test(s));
-    if (nb.length) { m.badges.push(...nb.map((b) => b.id)); fresh[m.id] = nb; }
+    const got = BADGES.filter((b) => b.test(s));
+    const nb = got.filter((b) => !prevBadges.includes(b.id));
+    m.badges = got.map((b) => b.id);
+    if (nb.length) fresh[m.id] = nb;
   }
   return fresh;
 }
@@ -168,6 +172,7 @@ function cleanArchive(raw) {
   const a = obj(raw), out = emptyArchive();
   out.before = when(a.before);
   out.u = when(a.u);
+  out.season = Math.min(when(a.season), out.before);
   for (const [id, m] of Object.entries(obj(a.members)).slice(0, 100)) {
     if (!isId(id) || !m || typeof m !== 'object') continue;
     out.members[id] = {
@@ -188,7 +193,10 @@ function cleanArchive(raw) {
 // Lo anterior a archive.before ya está en el resumen: si llega de un móvil atrasado, se descarta para no contarlo dos veces.
 function dropArchived(s) {
   const b = s.archive.before;
-  if (b) for (const k of HISTORY) s[k] = s[k].filter((e) => e.ts >= b);
+  if (b) {
+    for (const k of HISTORY) s[k] = s[k].filter((e) => e.ts >= b);
+    s.log = s.log.filter((l) => l.ts >= b);
+  }
   return s;
 }
 function sanitize(raw) {

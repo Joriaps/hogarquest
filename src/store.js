@@ -1,7 +1,7 @@
 // Estado de la app, persistencia local y acciones del juego. La lógica pura está en model.js.
 import { Capacitor } from '@capacitor/core';
 import { Preferences } from '@capacitor/preferences';
-import { emptyState, migrate, recompute, levelInfo, dayKey, addDays, weekStart, weekPointsOf, goalProgress, archivedOnceBy, memberStats as statsOf } from './model.js';
+import { emptyState, migrate, recompute, levelInfo, dayKey, addDays, weekStart, weekPointsOf, goalProgress, archivedOnceBy, emptyArchive, memberStats as statsOf } from './model.js';
 
 export { dayKey, addDays, weekStart, levelInfo, xpForLevel, BADGES } from './model.js';
 
@@ -345,6 +345,22 @@ export function adjustPoints(memberId, delta, reason) {
   addLog('adjust', memberId, `${delta > 0 ? '+' : ''}${delta} para ${m.name}${reason ? ': ' + reason : ''}`, delta > 0 ? '🎉' : '⚖️');
   return { ...res, delta };
 }
+// Temporada nueva: puntos, niveles, logros, rachas, canjes, retos e historial a cero. La familia se queda:
+// personas, avatares, PIN, código y ajustes. Se hace con el corte del historial (archive.before = ahora), que gana
+// en todos los móviles al sincronizar: así un móvil con la copia antigua no devuelve lo borrado.
+export function newSeason({ wipeCatalog = false } = {}) {
+  const t = now();
+  state.archive = { ...emptyArchive(), before: t, u: t, season: t };
+  state.completions = [];
+  state.adjustments = [];
+  state.redemptions = [];
+  state.log = [];
+  if (wipeCatalog) for (const k of ['tasks', 'rewards', 'goals']) [...state[k]].forEach((x) => remove(k, x.id));
+  recompute(state);
+  addLog('season', null, wipeCatalog ? 'Empieza una temporada nueva desde cero' : 'Empieza una temporada nueva', '🏁');
+}
+export const seasonStart = () => state.archive.season || 0;
+
 export function resetPoints() {
   state.members.forEach((m) => { if (m.points > 0) state.adjustments.push(touch({ id: uid(), memberId: m.id, delta: -m.points, reason: 'Reinicio de puntos', ts: now() })); });
   recompute(state);
