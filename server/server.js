@@ -21,6 +21,8 @@ const MAX_BODY = 5 * 1024 * 1024;
 const COMPACT_AT = +process.env.COMPACT_AT_BYTES || 1024 * 1024;
 const KEEP_DAYS = +process.env.KEEP_DAYS || 90;
 const useGitHub = !!(GH_TOKEN && GH_REPO);
+// Commit desplegado (Render lo pone en RENDER_GIT_COMMIT): /api/health lo enseña para comprobar los despliegues
+const VERSION = (process.env.RENDER_GIT_COMMIT || 'local').slice(0, 7);
 
 const families = new Map(); // code -> { state, sha, timer, saving }
 const log = (...a) => console.log(new Date().toISOString(), ...a);
@@ -186,7 +188,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') return send(res, 204, {});
     const url = new URL(req.url, 'http://x');
     const parts = url.pathname.split('/').filter(Boolean);
-    if (url.pathname === '/' || url.pathname === '/api/health') return send(res, 200, { ok: true, app: 'hogarquest-sync', github: useGitHub });
+    if (url.pathname === '/' || url.pathname === '/api/health') return send(res, 200, { ok: true, app: 'hogarquest-sync', github: useGitHub, version: VERSION });
     if (parts[0] !== 'api' || parts.length !== 3) return send(res, 404, { error: 'not found' });
     const code = normCode(parts[2]);
     if (!validCode(code)) return send(res, 400, { error: 'código no válido' });
